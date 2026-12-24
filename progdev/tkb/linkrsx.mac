@@ -635,50 +635,41 @@ OptTab:	db	'ACP',0		; 1
 	db	'CKP',0		; 2 these
 	db	'CLI',0		; 3  can
 	db	'HDR',0		; 4   be
-	db	'PRIV',0	; 5    negated
-	db	'SHF',0		; 6
-	db	'XM',0		; 7
+	db	'ID',0		; 5    negated
+	db	'PRIV',0	; 6
+	db	'SHF',0		; 7
+	db	'XM',0		; 8
 
-	db	'ALIGN',0	; 8
-	db	'ASG',0		; 9 these
-	db	'CSEG',0	;10  are
-	db	'DIR',0		;11   followed
-	db	'DSEG',0	;12    by
-	db	'EPT',0		;13     =
-	db	'EXTTSK',0	;14
-	db	'IDENT',0	;15
-	db	'LD',0		;16
-	db	'LIBDIR',0	;17
-	db	'LOAD',0	;18
-	db	'OFMT',0	;19
-	db	'PAR',0		;20
-	db	'PRI',0		;21
-	db	'TASK',0	;22
-	db	'TD',0		;23
-	db	'TMPDIR',0	;24
-	db	'UIC',0		;25
+	db	'ALIGN',0	; 9
+	db	'ASG',0		;10 these
+	db	'CSEG',0	;11  are
+	db	'DIR',0		;12   followed
+	db	'DSEG',0	;13    by
+	db	'EPT',0		;14     =
+	db	'EXTTSK',0	;15
+	db	'IDENT',0	;16
+	db	'LD',0		;17
+	db	'LIBDIR',0	;18
+	db	'LOAD',0	;19
+	db	'OFMT',0	;20
+	db	'PAR',0		;21
+	db	'PRI',0		;22
+	db	'TASK',0	;23
+	db	'TD',0		;24
+	db	'TMPDIR',0	;25
+	db	'UIC',0		;26
 
-	db	'LB',0		;26
-	db	'Q',0		;27  ALL
-	db	'S',0		;28
+	db	'LB',0		;27
+	db	'Q',0		;28  ALL
+	db	'S',0		;29
 
 	db	0
 
 OptXtab:
-	dw	ACPopt,CKPopt,CLIopt,HDRopt,PRVopt,SHFopt
-	dw	Aopt,ALNopt,ASGopt,Popt,DIRopt,Dopt,Gopt
-	dw	Mopt,IDopt,LDopt,LDopt,Lopt,Oopt,PARopt
-	dw	PRIopt,NAMopt,TDopt,TDopt,UICopt,Sopt,Qopt
-	dw	Sopt
-
-  if 0
-OptXtab:
-	dw	+Sopt,+Popt,+Dopt,+Lopt,+Mopt,+Aopt
-	dw	+Qopt,+Gopt,Nopt,+Oopt,$opt,+Bopt
-	dw	+Yopt
-
-	dw	$Copt,$Iopt,$Lopt	; $ option args
-  endif
+	dw	ACPopt,CKPopt,CLIopt,HDRopt,IDopt,PRVopt,SHFopt
+	dw	Aopt,ALNopt,ASGopt,Popt,DIRopt,Dopt,Gopt,Mopt
+	dw	IDNopt,LDopt,LDopt,Lopt,Oopt,PARopt,PRIopt,NAMopt
+	dw	TDopt,TDopt,UICopt,Sopt,Qopt,Sopt
 
 ; Sample options from command line
 
@@ -693,16 +684,16 @@ ProcessOptions:
 	or	a
 	jp	z,CmdError	; error if not found
 	dec	a
-	cp	28
+	cp	29
 	jp	nc,CmdError
-	cp	7		; options 1..7 can be negated
+	cp	8		; options 1..8 can be negated
 	jr	c,opt1
 	ld	c,a
 	ld	a,(NegOpt)
 	or	a
 	jp	nz,CmdError
 	ld	a,c
-	cp	25		; options 8..25 are followed by '=' or ':'
+	cp	26		; options 9..26 are followed by '=' or ':'
 	jr	nc,opt1
 	call	ArgSep
 	jp	nz,CmdError
@@ -994,6 +985,7 @@ PRIopt:	call	GetDec
 SHFopt:
 	jp	CmdError
 
+IDopt:
 DIRopt:
 LDopt:
 TDopt:
@@ -1092,7 +1084,7 @@ NAMopt:	ld	de,TSKnam
 	call	GetNam
 	jp	PadNam
 
-IDopt:	ld	de,TSKid
+IDNopt:	ld	de,TSKid
 	call	GetNam
 	call	PadNam
 	ld	a,00000110b

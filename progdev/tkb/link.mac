@@ -8,7 +8,7 @@
 
 	include	LINK.INC
 
-	ident	'2.34'
+	ident	'2.36'
 
 	extrn	GetTop,IOBuf,IrlBuf,MapBuf
 	extrn	ProcessCommand,CmdError,CmdPtr,PrChar
@@ -2850,6 +2850,7 @@ stat1:	ld	de,$ABS
 	ld	bc,(CurBase+ICOMN)
 	ld	hl,(StrtTab+ICOMN)
 	call	PrVAL		; display common size
+	call	PrEPT		; display entry point address, if root segment
 	ld	de,StrBuf
 	ld	hl,$USE
 	call	StrCpy		; display use factor
@@ -2888,6 +2889,7 @@ $ABS:	db	'Absolute',0
 $CSEG:	db	'Code size',0
 $DSEG:	db	'Data size',0
 $COMMN:	db	'COMMON size',0
+$EPT:	db	'Entry point',0
 $USE:	db	'Memory usage',0
 
 ; Print hex values
@@ -2932,6 +2934,37 @@ PrVAL:	push	hl		; save start
 	ld	a,')'
 	ld	(de),a
 	inc	de
+	jp	WrtBuf
+
+; If root segment, print entry point address
+
+PrEPT:	ld	a,(OVlvl)
+	or	a		; at root level?
+	ret	nz		; no, return
+	ld	hl,$EPT
+	ld	de,StrBuf
+	call	StrCpy		; output message
+	ld	a,14
+	call	TabTo		; tab to value field
+	ld	a,(JmpFlg)
+	or	a		; jump flag set?
+	jr	z,pre1		; no
+	ld	hl,(LoadAddr)
+	call	CnvHexWord	; yes, entry point is at LoadAddr
+	ld	a,' '
+	ld	(de),a
+	inc	de
+	ld	a,'('
+	ld	(de),a
+	inc	de
+	ld	hl,(XFerStrt)
+	call	CnvHexWord	; with a jump to XFerStrt
+	ld	a,')'
+	ld	(de),a
+	inc	de
+	jp	WrtBuf
+pre1:	ld	hl,(XFerStrt)
+	call	CnvHexWord
 	jp	WrtBuf
 
 ; Finish current section (root or overlay)
