@@ -629,7 +629,7 @@ TCREAT:	ld	e,(ix+F.DEV)	; get device name and unit into DE-C
 	ret	c		; on error, return
 
 	ld	l,IO.CRE	; non-contiguous file
-	ld	h,SF.TMP	; temporay file (deleted on close)
+	ld	h,SF.TMP	; temporary file (deleted on close)
 	ld	(qio1+Q.FUNC),hl
 	ld	a,LUNTMP
 	ld	(qio1+Q.LUN),a
@@ -682,26 +682,14 @@ RDATTR:	ld	(qio2+Q.LUN),a
 	scf
 	ret
 
-; Close directory or temp file. If temp file, delete it [TODO: use
-; delete-on-close bit]
+; Close directory or temp file. The temp file will be deleted automatically
+; by the system.
 
 CLOSE:	ld	(qio1+Q.LUN),a
-	push	af
 	ld	hl,IO.DEA
 	ld	(qio1+Q.FUNC),hl
 	ld	hl,qio1
 	SC	.QIO		; close directory or temp file
-	pop	af
-	cp	LUNTMP
-	ret	nz
- if 0
-	ld	hl,tmpfdb
-	ld	(qio1+Q.P1),hl
-	ld	hl,IO.DEL
-	ld	(qio1+Q.FUNC),hl
-	ld	hl,qio1
-	SC	.QIO		; if temp file, delete it
- endif
 	ret
 
 ; Add entry to temp storage file according to search mode
