@@ -21,7 +21,7 @@
 
 	.Z280
 
-	ident	'01.12'
+	ident	'01.12A'
 
 	cseg
 
@@ -604,14 +604,14 @@ setcml:	push	hl
 	or	a
 	ret	z		; no command supplied
 	ld	b,0
-	inc	bc		; count the trailing CR
+;;	inc	bc		; count the trailing CR
 	ld	(runtdb+TD.CML),bc
-	dec	bc
+;;	dec	bc
 	ld	de,tskcml
 	ld	(runtdb+TD.CMD),de
 	ldir
-	ld	a,CR
-	ld	(de),a
+;;	ld	a,CR
+;;	ld	(de),a
 	ret
 
 strlen:	ld	c,0
@@ -752,6 +752,7 @@ usepri:	ld	(ix+T.DPRI),a
 	scf
 	ret	nz		   ; return E.PRIV if yes
 	ld	(ix+T.PRI),50	   ; else limit priority to 50
+	ld	(ix+T.DPRI),50
 
 upriv:	ld	c,1
 	SC	.SUPER
