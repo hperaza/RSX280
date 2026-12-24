@@ -1,0 +1,124 @@
+	TITLE	CCLCMD - Initial Command Decoder (TECO.TEC)
+
+	IDENT	/V03.00/
+
+NO$EXT	equ	1
+	include	TECO.INC
+
+SUBTTL	Initial Command Decoder (TECO.TEC)
+
+	dseg
+
+CCLCMD::
+
+db	"!TECO.TEC V03.00![90,0X9[00,0X0[20,0X210U0[0",04h,18h,"U0[00",18h
+db	"EDU0[0ED&4EDEUU0[0-1EUESU0[00ESETU0[032768#32#8#1,0ETQ1U00U1[10"
+db	",0X1Q0+1""E32768U0'32768""E:EITECO",ESC,"""S]1Q0#32768U1[1JODONE",ESC
+db	"''Z""EGZ0,0XZ'J::FS^ES",ESC,ESC,ESC,"ZJ-:S^ES",ESC,"""S.-Z""EFR",ESC
+db	"''Z""EODONE",ESC,"'Q0&32767U10,0X10,0X9J:FS^ES/NOI",ESC,ESC,"""SO"
+db	"/NOINI",ESC,"'J:FS/NOI",ESC,ESC,"""S!/NOINI!::FSN",ESC,ESC,"""S:"
+db	":FSI",ESC,ESC,ESC,"'::FS^ES",ESC,ESC,"""S0A""AI ",ESC,"''Q1#40"
+db	"96U1'Q1&4096""EHX0HKEPEAEF:EGINI",ESC,"""SG*J::FS$",ESC,ESC,"""SHX"
+db	"1HK:ER^EQ1",ESC,"""SYHX1HKECG1",7Ch,01h,"%Can't find initialization "
+db	"file """,01h,":G1",01h,"""",CR,LF,01h,"''0,0X1",7Ch,"0,0X1-1E"
+db	"J-5""EEN*.*",ESC,":EN",ESC,"""SG*JS[",ESC,"R0KFS.",ESC,"]",ESC,"JS]",ESC
+db	"0,.X1HK'':ER^EQ1TECO.INI",ESC,"""SYHX9HKECG90,0X9''ER",ESC,"EW",ESC
+db	"Z""NZJ.U0G1I=",ESC,"G0Q0JZX9ZK]1]0Q0ET]0Q0ES]0Q0EU]0Q0ED]0Q0",18h
+db	"]0Q0",12h,"]2HX0HKG9JS=",ESC,"0,.-1X90,.KM0+0U90,0X0[20,0X210U0[0"
+db	04h,18h,"U0[00",18h,"EDU0[0ED&4EDEUU0[0-1EUESU0[00ESETU0[03276"
+db	"8#32#8#1,0ET[1G9",19h,"X1",19h,"K0,0X9Q9U1J::FS^ES",ESC,ESC,ESC
+db	"ZJ-:S^ES",ESC,"""S.-Z""EFR",ESC,"''Z""EOSCOPES",ESC,"'",7Ch,"G0''J:FS"
+db	"^ES/NOM",ESC,ESC,"""SO/NOMEMORY",ESC,"'J:FS/NOM",ESC,ESC,"""S!/N"
+db	"OMEMORY!::FSE",ESC,ESC,"""S::FSM",ESC,ESC,"""S::FSO",ESC,ESC
+db	"""S::FSR",ESC,ESC,"""S::FSY",ESC,ESC,ESC,"''''::FS^ES",ESC,ESC
+db	"""S0A""AI ",ESC,"''Q1#4U1'J:FS^ES/NOC",ESC,ESC,"""SO/NOCREATE",ESC
+db	"'J:FS/NOC",ESC,ESC,"""S!/NOCREATE!::FSR",ESC,ESC,"""S::FSE",ESC
+db	ESC,"""S::FSA",ESC,ESC,"""S::FST",ESC,ESC,"""S::FSE",ESC,ESC
+db	ESC,"''''::FS^ES",ESC,ESC,"""S0A""AI ",ESC,"''Q1#256U1'-1EJ-4""NJ"
+db	"::STE",ESC,"""S<0A""AC>'::S^ES@",ESC,"""S0KIMUNG ",ESC,"'''J::FSMU",ESC
+db	ESC,"""S<0A""AD>'::FS^ES",ESC,ESC,ESC,"-1EJ-5""EJ::FS""",ESC,ESC
+db	"""S::FS^ES",ESC,ESC,ESC,"''ZU0J:S/",ESC,"""SR.-Q0""L.U0''J:S^ES",ESC
+db	"""S.-Q0""L.U0''J<S,",ESC,";.U1Q1-1J-:S[",ESC,"""S:S]",ESC,"""S.-Q1""GF<"
+db	"'''Q1-1J-:S<",ESC,"""S:S>",ESC,"""S.-Q1""GF<'''Q1-1J-:S(",ESC,"""S:S)",ESC
+db	"""S.-Q1""GF<'''Q1-1J.-1-Q0""LD.U0'0;>Q0J<-.;-1A-32""N-1A-9""N0;''-D>"
+db	"0,.X0::S^ES",ESC,ESC,"0,.K:Q0""E",01h,"?How can I MUNG nothing?"
+db	CR,LF,01h,03h,03h,"'EI^EQ0",ESC,"JODONE",ESC,"'J:"
+db	"FS^ES/GT",ESC,ESC,"""SO/GTEDIT",ESC,"'J:FS/GT",ESC,ESC,"""S!/GTE"
+db	"DIT!::FSE",ESC,ESC,"""S::FSD",ESC,ESC,"""S::FSI",ESC,ESC,"""S::"
+db	"FST",ESC,ESC,ESC,"'''::FS^ES",ESC,ESC,"""S0A""AI ",ESC,"''Q1#6"
+db	"4U1'J:FS^ES/VT",ESC,ESC,"""SO/VTEDIT",ESC,"'J:FS/VT",ESC,ESC,""""
+db	"S!/VTEDIT!::FSE",ESC,ESC,"""S::FSD",ESC,ESC,"""S::FSI",ESC,ESC
+db	"""S::FST",ESC,ESC,ESC,"'''::FS:H",ESC,ESC,"""S::FSO",ESC,ESC
+db	"""S::FSL",ESC,ESC,"""S::FSD",ESC,ESC,ESC,"''Q1#32U1'::FS:S",ESC
+db	ESC,"""S::FSE",ESC,ESC,"""S::FSE",ESC,ESC,"""S::FSA",ESC,ESC
+db	"""S::FSL",ESC,ESC,"""S::FSL",ESC,ESC,ESC,"''''Q1#16U1'::FS:H",ESC
+db	ESC,"""S::FSO",ESC,ESC,"""S::FSL",ESC,ESC,"""S::FSD",ESC,ESC
+db	ESC,"''Q1#32U1'::FS^ES",ESC,ESC,"""S0A""AI ",ESC,"''Q1#1U1'J:FS^"
+db	"ES/SC",ESC,ESC,"""SO/SCROLL",ESC,"'J:FS/SC",ESC,ESC,"""S!/SCROLL"
+db	"!::FSR",ESC,ESC,"""S::FSO",ESC,ESC,"""S::FSL",ESC,ESC,"""S::FSL"
+db	ESC,ESC,ESC,"'''::FS:",ESC,ESC,"""S\U2FR",ESC,7Ch,"0U2':"
+db	":FS^ES",ESC,ESC,"""S0A""AI ",ESC,"''Q1#128U1'J::FSTE",ESC,ESC,""""
+db	"S<0A""AD>'::FS^ES",ESC,ESC,ESC,"J:FS^ES/IN",ESC,ESC,"""SO/INS"
+db	"PECT",ESC,"'J:FS/IN",ESC,ESC,"""S!/INSPECT!::FSS",ESC,ESC,"""S::"
+db	"FSP",ESC,ESC,"""S::FSE",ESC,ESC,"""S::FSC",ESC,ESC,"""S::FST",ESC
+db	ESC,ESC,"''''::FS^ES",ESC,ESC,"""S0A""AI ",ESC,"''Q1#2U1'J:FS^"
+db	"ES/FI",ESC,ESC,"""SO/FIND",ESC,"'J:FS/FI",ESC,ESC,"""S!/FIND!::F"
+db	"SN",ESC,ESC,"""S::FSD",ESC,ESC,ESC,"'::FS^ES",ESC,ESC,"""S0A"
+db	"""AI ",ESC,"''Q1#8U1'J<FS^ES",ESC,ESC,";>Q1&4#Z""E:EGMEM",ESC,"""SG"
+db	"*J::FS$",ESC,ESC,"""SF",7Ch,"'",7Ch,"Z""E:Q1""E-1EJ-5""EEN*.*",ESC
+db	":EN",ESC,"""SG*JS[",ESC,"R0KFS.",ESC,"]",ESC,"JS]",ESC,"0,.X1HK''':Q9"
+db	"""E0EJ+100\JDG1ITECF",ESC,"ZJI.TMP",ESC,"-1EJ-4""EI<60>/MODE:#3000",ESC
+db	7Ch,"-1EJ-7""NI;1/-CR",ESC,"''HX9HK'G9'HX0HKEPEAEF:ER^EQ0",ESC
+db	"""SYL.""N-1A-10""E-D''.""N-1A-13""E-D''ZKHX0HKECG0'ER",ESC,"EW",ESC,"0"
+db	",0X0'J<FS^ES",ESC,ESC,";>J:FS/FI",ESC,ESC,"""S::FSN",ESC,ESC
+db	"""S::FSD",ESC,ESC,ESC,"'Q1#8192#8U1'Z""NQ1#32768#16384U1''Q1&1"
+db	"6384""NQ1&2""E",01h,"Edi",01h,7Ch,01h,"Inspec",01h,"'",01h,"ting file"
+db	" """,01h,"HT",01h,"""",CR,LF,01h,"'Z""EQ1&2""EOSCOPES",ESC,"'",01h
+db	"?How can I inspect nothing?",CR,LF,01h,03h,03h,"'Q1&2"
+db	"""EJ:S=",ESC,"""S0,.-1X00,.KZU0HX2HK:Q2""N:ER^EQ2",ESC,"""UG2HX0HKONO"
+db	"TFND",ESC,"'':Q0""NEW^EQ0",ESC,"'Q0""NQ1#2048U1'OREMEM",ESC,"''HX0HK"
+db	"Q1&2""E:EB^EQ0",ESC,"""SQ1#2048U1OREMEM",ESC,"'Q1&256""NQ1&32768""EON"
+db	"OTFND",ESC,"''",01h,"%Can't find file """,01h,":G0",01h,"""",CR,LF,01h
+db	"Q1&32768""E",01h,"%Creating new file",CR,LF,01h,"OCREATE",ESC
+db	7Ch,01h,"%Ignoring TECO's memory",CR,LF,01h,"Q1#8192U10,"
+db	"0X0OREMEM",ESC,"'':ER^EQ0",ESC,"""SQ1#2048U1OSCOPES",ESC,"'!NOTFND!"
+db	01h,"?Can't find file """,01h,":G0",01h,"""?",CR,LF,01h
+db	03h,03h,"'J::FSMA",ESC,ESC,"""S<0A""AD>'::FS^ES",ESC,ESC,ESC
+db	"J<FS^ES",ESC,ESC,";>Z""E",01h,"?How can I MAKE nothing?"
+db	CR,LF,01h,03h,03h,"'Z-4""EJ::SLOVE",ESC,"""S",01h,"Not war?"
+db	CR,LF,01h,"''HX0HK!CREATE!EW^EQ0",ESC,"OREMEM",ESC,"'",01h,"%"
+db	"Unrecognized command """,01h,"HTHK",01h,"""",CR,LF,01h,"OSCOPES",ESC
+db	"!REMEM!Q1&8192""NOWRITE",ESC,"'Q1&(32768#4)""NOSCOPES",ESC,"':Q0""EO"
+db	"SCOPES",ESC,"'!WRITE!:EGMEM",ESC,"""SZJG*",13h,"C::FS$",ESC,ESC,""""
+db	"UZK:EGMEM ^EQ0",ESC,ESC,7Ch,"ZX9ZKF",7Ch,"'",7Ch,":Q9""E:Q1"""
+db	"E-1EJ-5""EEN*.*",ESC,":EN",ESC,"""SZJ.U0G*Q0JS[",ESC,"RQ0,.KFS.",ESC
+db	"]",ESC,"Q0JS]",ESC,"Q0,.X1Q0,ZK'''G1",19h,"X9",19h,"K:",15h,"9TECF",ESC
+db	"0EJ+100\.-2,.:X9-3D:",15h,"9.TMP",ESC,"-1EJ-4""E:",15h,"9<60>/MODE:"
+db	"#3000",ESC,7Ch,"-1EJ-7""N:",15h,"9;1/-CR",ESC,"'''EA:EW^EQ9",ESC
+db	"""SG0",19h,"PW",19h,"K'EFEW",ESC,"'!SCOPES!Q1&64""NET&1024""E",01h,"%Yo"
+db	"u don't have a refresh scope",CR,LF,01h,"Q1#64-64U1''Q1&1""N"
+db	"ET&512""E",01h,"%Your terminal is not an interactive scope",CR,LF
+db	01h,"Q1#1-1U1",7Ch,"0,3:W",ESC,"Q1&16""N-1,3:W",ESC,"'0,5:W",ESC,"Q"
+db	"1&32""N-1,5:W",ESC,"'''Q1&(64#1)""EOYANK",ESC,"'Q1&64""N",15h,"9GTE",ESC
+db	7Ch,15h,"9VTE",ESC,"':EG^EQ9",ESC,"""S",15h,"1",ESC,"G*",19h,"X9",19h
+db	"K",7Ch,":",15h,"9DIT",ESC,":Q1""E-1EJ-5""EEN*.*",ESC,":EN",ESC,"""SZJ."
+db	"U0G*Q0JS[",ESC,"RQ0,.KFS.",ESC,"]",ESC,"Q0JS]",ESC,"Q0,.X1Q0,ZK''''"
+db	":Q9""N:EI^EQ1^EQ9",ESC,"""SQ1#2048-2048U1OYANK",ESC,"'':EGLIB",ESC
+db	"""SG*",19h,"X1",19h,"K",7Ch,15h,"1",ESC,"':Q1""E",15h,"1LB:[SYSTEM]",ESC
+db	"-1EJ-7""E",15h,"1SY:",ESC,"'-1EJ-5""E",15h,"1SYS$LIBRARY:",ESC,"'-1EJ"
+db	"-4""E",15h,"1$",ESC,"''Q1&64""N",15h,"9GTEDIT",ESC,7Ch,15h,"9VTE"
+db	"DIT",ESC,"':Q1""N:EI^EQ1^EQ9",ESC,"""SQ1#2048-2048U1OYANK",ESC,"''",01h
+db	"%The ",01h,":G9",01h," macro is not available",CR,LF,01h,"!YANK"
+db	"!Q1&2048""NY'JQ1&8""N",01h,"Finding position marker...",CR,LF,01h
+db	"EW",ESC,"G*",19h,"X0",19h,"K-1",18h,":Q0""N:FN",7Eh,7Eh,"/\",7Eh
+db	7Eh,CR,LF,ESC,ESC,"U0",7Ch,":F_",7Eh,7Eh,"/\",7Eh
+db	7Eh,CR,LF,ESC,ESC,"U0'0",18h,"Q0""U",01h,"?Position marker not found?"
+db	CR,LF,01h,03h,03h,"''Q1&128""NET","&512""E",01h,"%Your terminal "
+db	"is not an interactive scope",CR,LF,01h,7Ch,"Q2""E2:W/4U2'Q2,7:W-Q2""N"
+db	01h,"%Your terminal doesn't support scrolling",CR,LF,01h
+db	"'''!DONE!]1]0Q0ET]0Q0ES]0Q0EU]0Q0ED]0Q0",18h,"]0Q0",12h,"]2]0]90,0XY"
+
+	public	CCLCML
+CCLCML	equ	$-CCLCMD
+
+	END

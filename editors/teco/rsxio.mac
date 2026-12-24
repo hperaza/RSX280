@@ -1,0 +1,2101 @@
+	TITLE	RSXIO - TECO System-dependent routines (RSX180 and RSX280)
+
+	.Z80
+
+	ident	/V39.00/
+
+	include	SYSFN.INC
+	include	QIO.INC
+	include	FCB.INC
+	include	DCB.INC
+	include	TCB.INC
+	include	LCB.INC
+	include	ERRORS.INC
+
+	include	TECO.INC
+
+	extrn	TYPEC,TYPENC,CRLF,TECO,ADDHLA,SCREEN,ERRMSG,CPBCDE
+	extrn	SAVRG,PRINT,PRINTC,CPDEHL,UPPERC,MULTD
+
+	extrn	PFN,CVTBD,CVTWD,BCD2BIN
+
+; File I/O structure offsets
+
+F.STAT	equ	0		; status byte
+F.LUN	equ	F.STAT + 1	; LUN
+F.FCB	equ	F.LUN + 1	; FCB address
+F.BLK	equ	F.FCB + 2	; block number
+F.CNT	equ	F.BLK + 4	; current block R/W count
+F.LEN	equ	F.CNT + 2	; length of data in buffer
+F.BUF	equ	F.LEN + 2	; buffer address
+FIOSZ	equ	F.BUF + 2	; structure size
+
+F$OPEN	equ	0
+F$EOF	equ	1
+F$RD	equ	2
+F$WR	equ	3
+F$BV	equ	4
+
+; Terminal input queue offsets
+
+Q.IPOS	equ	0
+Q.OPOS	equ	1
+Q.IOB	equ	2
+
+	cseg
+
+;-----------------------------------------------------------------------
+
+SUBTTL	System-dependent initialization
+
+INIT::	xor	a
+	ld	(CCFLG),a
+	ld	(INDFD+F.STAT),a
+	ld	(INPFD+F.STAT),a
+	ld	(OUTFD+F.STAT),a
+	ld	(INPFD2+F.STAT),a
+	ld	(OUTFD2+F.STAT),a
+
+	ld	ix,TTQ
+	call	QINIT
+
+	ld	hl,LCBBUF
+	ld	c,I.VERS
+	sc	.GIN		; get operating system type (1=RSX180, 2=RSX280)
+	ret	c
+	ld	hl,(LCBBUF+2)
+	ld	(OPSYS),hl
+
+	ld	hl,LUNINF
+	ld	c,TTYLUN
+	sc	.GTLUN		; get info about TTYLUN
+	ret	c
+	ld	a,(LUNINF+2)
+	ld	(MYTER),a	; save this terminal's unit number
+	ld	a,80
+	ld	(TTLNSZ),a	; save this terminal's line size
+
+	ld	hl,LCBBUF
+	ld	c,I.USCB
+	sc	.GIN		; get user account information
+	ret	c
+	ld	hl,(LCBBUF+L.USR)
+	ld	(MYUIC),hl	; save my UIC (L.USR,L.GRP)
+
+	ld	hl,0
+	ld	de,GTKBUF
+	sc	.GTSK		; get task parameters
+	ret	c
+
+	call	TTATT		; attach the terminal
+	ret	c
+
+	ld	hl,(GTKBUF+GT.END)
+	xor	a		; success
+	ret
+
+; Setup the command line
+
+SCML::	ld	(CMDPTR),hl	; set command pointer
+	ld	(CMDCNT),bc	; and character count
+	ret
+
+; Get the command line into buffer pointed to by HL, max length in C
+
+GCML::	ld	(hl),0		; in case there is no command line available
+	ld	e,c
+	SC	.GTCMD		; get command line
+	ret	c
+	ld	a,(hl)		; get command length
+	or	a
+	ret	z
+ if 1
+	ld	b,a
+	ld	e,l
+	ld	d,h
+	inc	hl
+skpnam:	ld	a,(hl)
+	or	a
+	jr	z,skp1
+	cp	' '+1
+	jr	c,skp2
+	inc	hl
+	djnz	skpnam
+	jr	skp1
+skp2:	ld	c,b
+	ld	b,0
+	ldir
+	dec	de
+skp1:	xor	a
+	ld	(de),a
+ else
+	ld	c,a
+	ld	b,0
+	ld	e,l
+	ld	d,h
+	inc	hl
+	ldir			; overwrite length field
+	xor	a		; success
+	dec	de		; point to original CR or ESC terminator
+	ld	(de),a		; replace it with a null
+ endif
+	ret
+
+; Attach the terminal (with ASTs)
+
+TTATT::	ld	hl,ttqio3
+	jr	tt1
+
+; Detach the terminal
+
+TTDET::	ld	hl,ttqio4
+tt1:	SC	.QIO
+	ret	c		; quit on directive error
+	ld	a,(IOSTAT)
+	or	a		; check for I/O error
+	ret	z
+	scf
+	ret
+
+; Unsolicited char AST routine
+
+TTAST:	ex	(sp),hl		; fetch argument
+	push	de
+	push	bc
+	push	ix
+	ld	ix,ttq
+	ld	a,l
+	cp	CTRLC		; Ctrl/C?
+	jr	nz,ta2		; no
+	ld	(CTCFLG),a	; yes, set flag
+	push	hl
+	ld	hl,ETYPE+1
+	bit	T1$CC,(hl)	; check for Ctrl/C trap
+	jr	nz,ta1		; branch if yes
+	ld	(CCFLG),a	; else set stop flag
+ta1:	res	T1$CC,(hl)	; clear Ctrl/C trap flag
+	pop	hl
+;;	call	QINIT		; and reset input queue
+;;	jr	ta3
+ta2:	ld	c,l
+	call	QPUT		; store char in queue
+	ld	e,UCEFN
+	SC	.SETF		; and set event flag
+ta3:	pop	ix
+	pop	bc
+	pop	de
+	pop	hl
+	SC	.ASTX
+
+; Get terminal info
+
+TTINFO::
+	ld	hl,ttqio2
+	call	tt1
+	ret	c		; quit on error
+	ld	a,(TTCHAR+1)
+	or	a		; OK - check lower case mode
+	jr	z,nolc		; branch if not set
+	ld	hl,ETYPE
+	set	T0$LC,(hl)	; yes - set lower case type-in
+	ld	a,-1
+	ld	(EUFLAG),a	; and turn off case flagging
+nolc:	ld	a,(TTSCOP+1)
+	or	a		; check for CRT-type terminal
+	scf
+	ret	z		; quit if no
+	ld	hl,TTLNSZ	; yes, point to the scope's width
+	ld	(hl),80		; assume 80
+	inc	hl
+	ld	a,(TTTYPE+1)
+	or	a
+	jr	z,noansi
+	ld	a,4
+noansi:	ld	(hl),a		; move terminal type to +1 for checking
+	or	a		; return success
+	ret
+
+; Cancel ^O
+
+NOCTLO::
+	ld	a,-1
+	ld	(CTOFLG),a
+	ret
+
+; Output contents of typeout buffer to the TTY.
+; A = nonzero if binary (image) mode
+
+TTOUT::	ld	c,0
+	or	a		; binary mode?
+	jr	z,tto1		; no
+	ld	c,TF.WAL	; yes
+tto1:	ld	hl,(BUFPT)	; get type out buffer pointer
+	ld	de,TYOBUF
+	or	a
+	sbc	hl,de		; compute number of characters present
+	ret	z		; if none, skip the call
+;;	ret	c
+	ld	(ttqio1+Q.LEN),hl
+	ld	a,(CTOFLG)
+	or	a		; see if cancel ^O requested
+	jr	nz,tto3		; yes
+	ld	hl,ETYPE
+	bit	T0$CCO,(hl)	; also check ET flag
+	jr	z,tto4		; branch if not set
+tto3:	ld	a,c
+	or	TF.CCO		; set cancel subfunction
+	ld	c,a
+tto4:	xor	a
+	ld	(CTOFLG),a
+	res	T0$CCO,(hl)	; ^O cancel is single shot
+	ld	hl,OUTDNE
+	set	2,(hl)		; indicate terminal output done (+2)
+	ld	a,c
+	ld	(ttqio1+Q.SUBF),a
+tto2:	ld	hl,ttqio1
+	sc	.QIO
+	jr	nc,tto6		; branch if directive OK
+ if 0
+	ld	a,(IOSTAT)
+	cp	E.UPN		; out of pool space?
+	jr	nz,tto7		; no, just forget it
+	sc	.WSIG		; wait a while
+	jr	tto2		;  and try again
+ endif
+
+tto6:	ld	a,(IOSTAT)
+	or	a		; check I/O status
+	jr	nz,tto2		; try again on error
+tto7:	ld	hl,TYOBUF
+	ld	(BUFPT),hl	; re-init buffer pointer
+	ret
+
+; GEXIT - Exit and Go
+;
+; Exit and Go if NFLG >= 0 or special function call if NFLG < 0.
+; Exit and Go function is done by spawning MCR with the supplied command
+; string
+
+; Exit, optionally spawning MCR to execute the specified EG command.
+
+GEXIT::	ld	hl,EX.SUC	; set for exit with success status
+	ld	a,(NFLG)	; special function call?
+	jp	p,ex2		; no
+	xor	a
+	ld	(N),a		; yes, return failure (0)
+	ret			; and exit
+
+; EXERR - Exit with error status
+;
+; This entry is called by TECO when it is exiting due to an error and
+; the Exit-on-Error bit in ETYPE is set.
+
+EXERR::	ld	hl,EX.ERR	; set for exit with error status
+	jr	ex1
+
+; TEXIT - Exit
+;
+; This entry is called by TECO to exit. No inputs, no outputs, no return.
+
+TEXIT::	ld	hl,EX.SUC	; set for exit with success status
+ex1:	xor	a
+	ld	(FILBUF),a	; ensure no command line to execute
+ex2:	push	hl		; save exit status code
+	ld	hl,10000
+	ld	(NWATCH),hl	; ensure it's not the default argument
+	ld	hl,0		; set calling argument to turn off scrolling
+	call	SCREEN		; then go do it
+	ld	ix,(OUPNTR)
+	bit	0,(ix)		; see if there is an output file open
+	call	nz,KILFIL	; if so, delete it
+
+	call	INDCLS		; close the indirect file if open
+	ld	ix,INPFD
+	call	FCLOSE		; close any input/output open files
+	ld	ix,INPFD2
+	call	FCLOSE
+	ld	ix,OUTFD
+	call	FCLOSE
+	ld	ix,OUTFD2
+	call	FCLOSE
+
+	call	TTDET		; detach the terminal
+
+	ld	hl,FILBUF	; get start of (potential) command line
+	ld	e,l
+	ld	d,h
+	ld	bc,-1
+ex3:	ld	a,(hl)		; get command line char
+	inc	hl
+	inc	bc
+	or	a		; end?
+	jr	nz,ex3		; not yet
+	ld	a,b
+	or	c
+	jr	z,ex5		; no length, so no command
+	dec	hl
+	dec	hl
+	ld	a,(hl)
+	cp	CR		; see if command line needs a terminator
+	jr	z,ex4		; no
+	cp	ESC
+	jr	z,ex4		; no
+	inc	hl
+	ld	(hl),CR		; yes
+	inc	hl
+	ld	(hl),0
+	inc	bc
+ex4:	ld	(MCRTDB+TD.CMD),de
+	ld	(MCRTDB+TD.CML),bc
+	ld	hl,MCRTDB
+	ld	d,0
+	ld	bc,0		; no status return
+	SC	.RQST		; spawn MCR
+	jr	ex5		; exit successful
+	ld	hl,EX.ERR
+	ex	(sp),hl		; else set for exit with error status
+ex5:	pop	hl		; restore exit status code
+EXIT::	sc	.EXIT
+
+;-----------------------------------------------------------------------
+
+; Terminal input queue routines
+
+QINIT:	xor	a
+	ld	(ix+Q.IPOS),a
+	ld	(ix+Q.OPOS),a
+	ret
+
+QPUT:	ld	a,(ix+Q.IPOS)
+	ld	e,a
+	inc	a
+	and	3Fh
+	cp	(ix+Q.OPOS)
+	scf
+	ret	z		; queue full
+	ld	(ix+Q.IPOS),a
+	ld	d,0
+	push	ix
+	add	ix,de
+	ld	(ix+Q.IOB),c	; store char
+	pop	ix
+	or	a
+	ret
+
+QGET:	ld	a,(ix+Q.OPOS)
+	ld	e,a
+	sub	(ix+Q.IPOS)
+	scf
+	ret	z		; queue empty
+	ld	a,e
+	inc	a
+	and	3Fh
+	ld	(ix+Q.OPOS),a
+	ld	d,0
+	push	ix
+	add	ix,de
+	ld	a,(ix+Q.IOB)	; fetch char
+	pop	ix
+	or	a
+	ret
+
+;-----------------------------------------------------------------------
+
+SUBTTL	TTY input routines
+
+; TTY input for Ctrl/T
+;
+; This entry is identical to LISTEN (see below), except that the Ctrl/T
+; control flags in ETYPE are interpreted.
+
+TLISTN::
+	SAVE
+	ld	a,1		; set single char mode
+	ld	hl,ETYPE
+	bit	T0$NCH,(hl)	; check no echo mode
+	ld	l,-1		; L < 0 means Ctrl/T no echo mode
+	jr	nz,t1		; branch if no echo mode
+	inc	l
+	inc	l		; L > 0 means just Ctrl/T mode
+t1:	jr	GETNXT
+
+; TTY input
+;
+; This routine accepts input from the console TTY and returns it to the
+; caller one character at a time.
+;
+; Input:
+;   A = 0: delimiters are Escape (Altmode), Delete (Rubout), Ctrl/U, Ctrl/G
+;   A<>0:  all characters are delimiters.
+; Returns:
+;   A =	character (trimmed to 7 bits, nulls suppressed)
+;
+; All other registers are preserved.
+
+LISTEN::
+	SAVE
+	ld	l,0		; set normal mode (L = 0)
+GETNXT:	ld	h,a
+	ld	(LMODE),hl	; save delimietr and Ctrl/T mode
+gnx0:	ld	hl,(CMDCNT)
+	ld	a,h
+	or	l		; anything in the command buffer?
+	jr	z,GETLIN	; no, buffer is empty
+	dec	hl		; bump down record character count
+	ld	(CMDCNT),hl
+	ld	a,h
+	or	l
+	jr	nz,gnx1		; branch if this is not the last char
+	ld	ix,INDFD
+	bit	F$OPEN,(ix+F.STAT) ; see if a file is really open
+	jr	nz,gt1		; branch if yes
+	ld	a,(CCLFLG)	; no - see if command line is waiting
+	or	a
+	jr	nz,gnx1		; branch if yes
+	ld	(INDIR),a	; this is last char of the CCL command line,
+				;  clear the flag now so that the next request
+				;   for input will give a prompt
+gnx1:	ld	hl,(CMDPTR)
+	ld	a,(hl)		; get a character
+	inc	hl		; bump record pointer
+	ld	(CMDPTR),hl
+	and	177q		; mask garbage off character
+	ld	b,a		; save a copy
+	jr	z,gnx0		; flush nulls
+	ld	a,(INDIR)
+	or	a		; if input is coming from a file
+	jr	nz,RETCHR	; skip character filtering
+	ld	a,b
+	call	CASECK		; go check for case filtering, etc.
+	ld	b,a
+	ld	a,c
+	or	a		; see if Ctrl/T mode
+	jr	z,RETCHR	; branch if not
+	ld	a,b
+	cp	CTRLC		; see if Ctrl/C was typed
+	jr	nz,RETCHR	; branch if not
+	ld	a,(CTCFLG)
+	or	a		; see if just processed by AST
+	jr	nz,RETCHR	; branch if yes
+	ld	hl,ETYPE+1
+	push	hl
+	bit	T1$CC,(hl)	; check user Ctrl/C intercept
+	jr	nz,gnx2		; branch if set
+	ld	hl,CCFLG
+	ld	(hl),3		; set abort flag
+gnx2:	pop	hl
+	res	T1$CC,(hl)	; clear user Ctrl/C intercept
+RETCHR:	xor	a
+	ld	(CTCXIT),a	; say not into Ctrl/C sequence
+	ld	a,b		; and return char in A
+	ret
+
+; Line buffer is empty - get a new one
+
+GETLIN:	ld	a,(INDIR)
+	or	a		; check if indirect file is open
+	jr	z,gt6		; branch if no
+	ld	ix,INDFD
+	bit	F$OPEN,(ix+F.STAT) ; see if its a real open file
+	jr	z,gt5		; branch if not
+
+; We get here if an indirect file is open
+
+gt1:	call	FGETC		; read a char
+	jr	c,gt3
+	cp	CTRLZ
+	jr	z,gt2
+	ld	b,a
+	jr	RETCHR
+
+gt3:	call	INDER1		; check up on the error
+	jr	gnx0		; and retry
+
+gt2:	call	INDCLS
+	jp	gnx0
+
+gt5:	xor	a
+	ld	(INDIR),a	; end of faked command line
+gt6:	ld	a,(CCLFLG)
+	or	a		; see if command line is pending
+	jr	z,TTYIN		; branch if already used
+	ld	hl,CCLPRC	; get address of command to process
+	ld	bc,CCLPRL	;  and its length
+	call	SCML		; setup command line
+	xor	a
+	ld	(CCLFLG),a	; mark as used - once only
+Q1	equ	'Z'-'A'+1+'1'-'0'	; Q-register 1 number
+	ld	hl,(TE.INI)
+	set	7,h			; say EITECO$ done
+	ld	(QARRAY+Q1*4+2),hl	; load Q1 with flags
+	ld	a,-1
+	ld	(INDIR),a	; turn on indirect mode
+	jp	gnx0
+
+; To here if input must be read from the terminal
+
+TTYIN:	ld	hl,ETYPE
+	bit	T0$CKE,(hl)	; see if conditional type in
+	jr	z,ti1		; branch if not
+
+	ld	ix,TTQ
+	call	QGET		; char ready?
+	jr	nc,ti2		; yes
+	ld	b,-1		; nothing to read
+	jp	RETCHR		; so return no input status (-1)
+
+ti1:	ld	e,UCEFN		; do stalling read
+	SC	.CLEF		; clear event flag before accessing queue
+	ld	ix,TTQ
+	call	QGET
+	jr	nc,ti2		; got char
+	ld	e,UCEFN
+	SC	.STSE		; else wait for char to arrive
+	jr	ti1
+
+ti2:
+ if 0
+	cp	'O'-100q	; Ctrl/O?
+	jr	nz,ti9		; no
+	ld	hl,SUSPND
+	ld	a,(hl)
+	sub	1		; yes, flip flag
+	sbc	a,a
+	ld	(hl),a
+	jr	TTYIN		; and try again
+ endif
+ti9:	call	CASECK		; go check for case filtering, etc.
+	cp	DEL		; rubout?
+	jr	z,ti4		; yes, don't echo it
+
+	ld	c,a
+	ld	a,(LMODE)
+	or	a		; see if Ctrl/T no echo
+	ld	a,c
+	jp	m,ti3		; branch if echo suppressed
+
+	push	af		; save char
+	call	TYPEC		; else echo it
+	call	TYPENC		; flush the echo
+	pop	af
+	cp	CTRLC		; was Ctrl/C typed in?
+	jr	nz,ti3		; branch if not
+	push	af
+	call	CRLF		; then echo with CRLF
+	pop	af
+ti3:	cp	CR		; see if CR
+	jr	nz,ti4		; branch if not
+
+	ld	b,a
+	ld	c,LF		; yes - append LF
+	ld	ix,TTQ
+	call	QPUT
+	ld	a,b
+
+ti4:	cp	CTRLC		; was Ctrl/C typed?
+	jr	nz,ti5		; branch if not
+	ld	c,a
+	ld	a,(LMODE)
+	or	a		; see if Ctrl/T mode
+	ld	a,c
+	jr	nz,ti5		; branch if so
+	ld	hl,CTCXIT
+	ld	a,(hl)
+	cpl
+	ld	(hl),a
+	or	a		; yep, 2nd Ctrl/C in a row?
+	jr	z,ti6		; 2nd Ctrl/C exits TECO
+	jp	TECO		; 1st Ctrl/C just restarts TECO
+
+ti5:	cp	CTRLZ		; was Ctrl/Z typed?
+	jr	nz,ti7		; branch if not
+	ld	hl,CTZCNT
+	inc	(hl)		; bump the Ctrl/Z count
+	ld	c,a
+	ld	a,(hl)
+	cp	3		; see if 3 Ctrl/Z's in a row
+	ld	a,c
+	jr	c,ti8		; branch if not
+ti6:	jp	TEXIT		; yes - we are stuck on EOF - get out
+
+ti7:	ld	hl,CTZCNT
+	ld	(hl),0		; not Ctrl/Z - clear the count
+ti8:	ld	b,a
+	jp	RETCHR		; and finally return a character for TECO
+
+CASECK:	ld	hl,ETYPE
+	bit	T0$LC,(hl)	; check for lower case type in
+	ret	nz		; if so, skip filtering
+	cp	DEL		; check for rubout
+	ret	z		; yes - no conversion
+	cp	175q		; check for old alt modes
+	jr	c,cc1
+	ld	a,ESC		; convert 175q, 176q to standard code
+cc1:	cp	'a'		; check for lower case
+	ret	c		; is not
+	cp	'z'+1		; really?
+	ret	nc		; nope
+	res	5,a		; convert to upper case
+	ret
+
+;-----------------------------------------------------------------------
+
+; SIZER - Expand memory, if possible
+;
+; This routine expands the amount of memory used by TECO. The amount
+; of memory allocated (if any) is left in CRUFRE.
+;
+; Inputs:
+;	HL = minimum amount to allocate
+;
+; Outputs:
+;	CY clear if successful, set if failed
+;	CURFRE updated if successful
+;
+; All registers preserved
+
+SIZER::	SAVE
+	ld	de,1777q
+	add	hl,de		; round up to 1K boundary
+	ld	l,0
+	ld	a,h
+	and	NOT 3q
+	ld	h,a
+	ld	e,l
+	ld	d,h
+	ld	b,4
+div16:	srl	h		; find number of 16-byte blocks
+	rr	l
+	djnz	div16
+	SC	.EXTSK		; ask for space
+	ret	c		; request failed, return
+	ld	hl,(CURFRE)
+	add	hl,de
+	ld	(CURFRE),hl	; store new size for TECO
+	ld	hl,(CORSIZ)
+	add	hl,de
+	ld	(CORSIZ),hl	; accumulate total size
+	ld	a,h
+	srl	a		; convert to Kbytes
+	srl	a
+	ld	e,a
+	ld	d,0
+	ld	hl,ETYPE
+	bit	T0$DET,(hl)	; see if messages inhibited
+	ret	nz
+	bit	T0$XIT,(hl)
+	ret	nz		; return if yes (CY is clear from add above)
+	ld	hl,STRING	; get string buffer
+	push	hl
+	ld	bc,CORMSG
+	call	copy		; start message
+	xor	a
+	call	CVTWD		; convert memory size to decimal string
+	call	copy		; copy rest of message
+	pop	de
+	or	a
+	sbc	hl,de		; compute string length
+	ld	c,l
+	ld	b,h
+	ex	de,hl
+	call	PRINTC		; output to terminal
+	ld	hl,OUTDNE
+	set	0,(hl)		; indicate memory message output (+1)
+	or	a		; CY=0 for memory allocated
+	ret
+
+copy:	ld	a,(bc)
+	inc	bc
+	or	a
+	ret	z
+	ld	(hl),a
+	inc	hl
+	jr	copy
+
+CORMSG:	db	'[',0,'K bytes]',CR,LF,0
+
+; Get system date
+
+YEAR	equ	0		; BCD year (4 digits)
+MONTH	equ	2		; BCD month
+DAY	equ	3		; BCD day
+HRS	equ	4		; BCD hours
+MIN	equ	5		; BCD minutes
+SEC	equ	6		; BCD seconds
+
+DATE::	ld	hl,TIMBUF
+	SC	.GDAT		; get system time
+	ret	c
+	ld	a,(TIMBUF+YEAR)	; get the two upper BCD digits of year
+	call	BCD2BIN		; convert to binary
+	ld	e,a
+	ld	d,0
+	ld	bc,100
+	call	MULTD		; *100
+	ex	de,hl		; result in HL
+	ld	a,(TIMBUF+YEAR+1) ; get the two lower BCD digits of year
+	call	BCD2BIN		; convert to binary
+	call	ADDHLA		; add to previous result to obtain binary year
+	ld	de,-1978
+	add	hl,de		; subtract base year
+	add	hl,hl		; *2
+	add	hl,hl		; *4
+	add	hl,hl		; *8
+	add	hl,hl		; *16
+	ld	a,(TIMBUF+MONTH); get month
+	call	BCD2BIN		; convert to binary
+	call	ADDHLA		; (year-1978)*16+month
+	add	hl,hl		; *2
+	add	hl,hl		; *4
+	add	hl,hl		; *8
+	add	hl,hl		; *16
+	add	hl,hl		; *32
+	ld	a,(TIMBUF+DAY)	; get day
+	call	BCD2BIN		; convert to binary
+	call	ADDHLA		; ((year-1978)*16+month)*32+day
+	or	a
+	ret
+
+; Get system time
+
+TIME::	ld	hl,TIMBUF
+	SC	.GDAT		; get system time
+	ret	c
+	ld	a,(TIMBUF+HRS)	; get hours
+	call	BCD2BIN		; convert to binary
+	ld	e,a
+	ld	d,0
+	ld	bc,60
+	call	MULTD		; convert to minutes: hours*60
+	ex	de,hl		; result in HL
+	ld	a,(TIMBUF+MIN)	; get minutes
+	call	BCD2BIN		; convert to binary
+	call	ADDHLA		; hours*60+minutes
+	ex	de,hl
+	call	MULTD		; convert to seconds: (hours*60+minutes)*60
+	ex	de,hl
+	ld	a,(TIMBUF+SEC)	; get seconds
+	call	BCD2BIN		; convert to binary
+	ld	c,a
+	ld	b,0
+	add	hl,bc		; add seconds
+	rr	h		; divide total (including CY from last add)
+	rr	l		;  by two
+	or	a
+	ret
+
+; Handle ^C traps. Nothing to do here, since we handle them in the AST code.
+
+STOPON::
+XITNOW::
+	or	a
+	ret
+
+; Get switch register value
+
+SWITCH::
+	ld	hl,0		; no switch register in RSX180/280
+	ret
+
+;-----------------------------------------------------------------------
+
+; GETFLS - Open requested files
+;
+; This routine opens the requested files and prepares for input and output.
+; it is called in response to "ER", "EW", and "EB" commands.
+;
+; Inputs:
+;
+;	A = mode flag:
+;	     'R' = "ER" open
+;	     'W' = "EW" open
+;	     'B' = "EB" open
+;	     'I' = "EI" open
+;	     'N' = "EN" open
+;	FILBUF contains pointer to file string, terminated with 0.
+;
+; Outputs:
+;
+;	None.
+;	All registers are preserved.
+;
+; Interpretation of mode flag:
+;
+;
+; If the specified length of the file string is zero and the mode is 0,
+; the file and state saved by the last call to INPSAV and/or OUTSAV will
+; be restored.
+;
+; The following switches are recognized:
+;
+;	/S	ignore end-of-file (Ctrl/Z's) on input.
+
+GETFLS::
+	SAVE			; save all registers
+	ld	c,a		; save mode flag
+	ld	hl,FILBUF	; get address of file string
+	call	SKIPBL		; skip blanks
+	jr	nc,gf1
+	ERROR	BFS,<"Bad file string">
+
+gf1:	ld	a,c		; get file mode
+	cp	'R'		; check for ER
+	jp	z,EROPEN
+	cp	'W'		; check for EW
+	jp	z,EWOPEN
+	cp	'B'		; check for EB
+	jp	z,EBOPEN
+	cp	'I'		; check for EI
+	jr	z,EIOPEN
+	cp	'N'		; check for EN
+	jr	z,ENOPEN
+;;	ERROR	IEC,<"Illegal E character">
+	jp	$E$IEC##
+
+;;	ERROR	ILS,<"Illegal switches">
+
+; Skip string blanks
+
+SKIPBL::ld	a,(hl)		; get a byte
+	or	a		; end of string?
+	ret	z
+	inc	a		; end of buffer?
+	scf
+	ret	z		; yes, return with CY flag set
+	dec	a
+	cp	SPACE+1		; space or control char?
+	ret	nc		; no, return
+	inc	hl
+	jr	SKIPBL		; else loop
+
+; The following routines do the actual file manipulation appropriate
+; to the call.
+
+; Here when Edit Next setup is requested by caller
+
+ENOPEN:	ld	a,(hl)
+	or	a
+	jr	z,ENEXT		; null-string EN = next file match
+	ld	ix,SCHFD
+	call	PFN		; parse the controlling string
+	jp	c,fnerr
+	ld	hl,ENFLAG
+	inc	(hl)		; indicate EN valid
+	ret
+
+; Here when the next occurrence of a wild card class is requested
+
+ENEXT:	ld	a,(ENFLAG)
+	or	a		; see if context is valid
+;;	jr	nz,nxt1		; if not,
+	ERROR	FNF,<"No such file">
+
+; Here when Edit Indirect has been requested by caller
+
+EIOPEN:	push	hl
+	call	INDCLS		; close open command file if any
+	pop	hl
+	ld	a,(hl)
+	or	a
+	jr	z,ei1		; null-string EI = close indirect file
+	ld	ix,INDFD
+	ld	de,iext		; default to .TEC for file type
+	call	PARSE		; parse the file name
+	jr	c,fnerr
+	call	FOPEN		; and open the indirect file
+	jp	c,FDBERR
+	ld	a,-1
+	ld	(INDIR),a	; set indirect file open indicator
+	jp	GFLXIT
+
+ei1:	xor	a
+	ld	(CCLFLG),a	; flush stored command line
+	ret
+
+iext:	db	'TEC'
+
+fnerr:	ERROR	BFS,<"Bad file string">
+ofoerr:	ERROR	OFO,<"Output file already open">
+
+; Here of File I/O Errors
+
+FDBERR:	cp	E.FNF		; is error File Not Found?
+	jr	z,efnf		; yes
+
+	IF	E$$TXT
+
+	ld	hl,STRING
+	push	hl
+	push	af
+	db	01h		; ld bc,...
+	MESSAG	<"I/O error -">
+	call	copy
+	pop	af
+	neg	a
+	call	CVTBD
+	ld	(hl),0
+	pop	bc
+
+	ENDIF
+
+	db	11h		; ld de,...
+	RAD50	<EIO>
+	jr	errx
+
+efnf:	db	11h		; ld de,...
+	RAD50	<FNF>
+
+	IF	E$$TXT
+
+	db	01h		; ld bc,...
+	MESSAG	<"File not found">
+
+	ENDIF
+
+errx:	ld	hl,10
+	add	hl,sp
+	ld	(hl),c		; set HL on saved reg stack frame
+	inc	hl
+	ld	(hl),b
+
+	IF	E$$TXT
+
+	ld	hl,4
+	add	hl,sp
+	ld	(hl),e		; set DE on saved reg stack frame
+	inc	hl
+	ld	(hl),d
+
+	ENDIF
+
+	scf
+	ret
+
+; Here when Edit Backup has been requested by caller
+
+EBOPEN:	ld	a,(hl)
+	or	a
+	jr	z,iecerr	; null-string EB is error
+	ld	ix,(OUPNTR)
+	bit	0,(ix)		; is any output file open?
+	jr	nz,ofoerr	; EB is not permitted with output open
+	call	OPENR
+
+; TODO: always force new version?
+
+	ld	de,(OUPNTR)
+	call	FDBCPY
+	call	GETNAM		; get full file name spec of input
+	jp	OPENW		; open with common code
+
+iecerr:	;;ERROR	IEC,<"Illegal E character">
+	jp	$E$IEC##
+
+; Here for Edit Read request from caller
+
+EROPEN:	ld	a,(hl)
+	or	a
+	jp	z,INPRST	; null-string ER = restore input
+OPENR:	call	CLOSIF		; close any open input file
+	ld	ix,(INPNTR)	; get FDB address
+	ld	de,0
+	call	PARSE		; parse the file name
+	jp	c,fnerr		; branch if error
+	call	FOPEN		; open the file for input
+	jp	c,FDBERR	; file not found
+	jr	GFLXIT
+
+; Here when open for Edit Write has been requested.
+; Open an output file.
+
+EWOPEN:	ld	a,(hl)
+	or	a
+	jp	z,OUTRST	; null-string EW = restore output
+	ld	ix,(OUPNTR)
+	ld	de,0
+	call	PARSE		; parse the file name
+	jp	c,fnerr		; out on error
+OPENW:	ld	ix,(OUPNTR)
+	bit	0,(ix)		; see if an output file is open
+	jp	nz,ofoerr	; yes, error
+	call	FCREAT		; open the output file
+	jp	c,FDBERR
+
+; Place the full file spec for the file opened into the search buffer
+
+OUTXIT:
+GFLXIT:	call	GETNAM		; get file name string
+	or	a
+	ret
+
+SUBTTL	Input File save
+
+; INPSAV - Switch to secondary input file
+;
+; This routine switches to the secondary input channel by setting INPNTR
+; accordingly. If we are already on the secondary input file, this routine
+; is a nop.
+;
+; Inputs:  none
+; Outputs: none
+;
+; All registers are preserved.
+
+INPSAV::
+	SAVE
+	ld	ix,(INPNTR)
+	ld	hl,INFLG
+	ld	a,(hl)
+	or	a		; see if already on secondary input
+	jr	nz,isav1	; yes
+	dec	(hl)
+	res	F$BV,(ix+F.STAT); invalidate buffer
+	ld	ix,INPFD2
+	ld	(INPNTR),ix	; set new INPNTR
+	xor	a
+	ld	(EOFLAG),a
+isav1:	jp	GETNAM		; get filename into FILBUF and return
+
+SUBTTL	Output File save
+
+; OUTSAV - Switch to secondary output file
+;
+; This routine switches to the secondary output channel by setting OUPNTR
+; accordingly. If we are already on the secondary input file, this routine
+; is a nop.
+;
+; Inputs:  none
+; Outputs: none
+;
+; All registers are preserved.
+
+OUTSAV::
+	SAVE
+	ld	ix,(OUPNTR)
+	ld	hl,OUTFLG
+	ld	a,(hl)
+	or	a		; see if already on secondary output
+	jr	nz,osav1	; yes
+	dec	(hl)
+	bit	F$BV,(ix+F.STAT); buffer valid?
+	call	nz,FFLUSH	; yes, save it
+	jp	c,FDBERR
+	ld	ix,OUTFD2
+	ld	(OUPNTR),ix	; set new OUPNTR
+	bit	0,(ix)		; is the secondary file open?
+	jr	z,osav1		; no
+	ld	a,(ix+F.CNT)	; yes, were we in the middle of a
+	or	(ix+F.CNT+1)	;  write operation?
+	call	nz,FREAD	; yes, reload block
+	jp	c,FDBERR
+osav1:	jp	GETNAM		; get filename into FILBUF and return
+
+SUBTTL	Input and Output File restore
+
+; INPRST - Switch to primary input file
+;
+; This routine switches to the primary input channel by setting INPNTR
+; accordingly. If we are already on the primary input file, this routine
+; is a nop.
+;
+; Inputs:  none
+; Outputs: none
+;
+; All registers are preserved.
+
+INPRST:	ld	ix,(INPNTR)
+	ld	hl,INFLG
+	ld	a,(hl)
+	or	a		; see if already on primary input
+	jr	z,irst1		; yes
+	ld	(hl),0
+	res	F$BV,(ix+F.STAT); invalidate buffer
+	ld	ix,INPFD
+	ld	(INPNTR),ix	; set new INPNTR
+	xor	a
+	ld	(EOFLAG),a
+irst1:	jp	GETNAM		; get filename into FILBUF and return
+
+; OUTRST - Switch to primary output file
+;
+; This routine switches to the primary output channel by setting INPNTR
+; accordingly. If we are already on the primary output file, this routine
+; is a nop.
+;
+; Inputs:  none
+; Outputs: none
+;
+; All registers are preserved.
+
+OUTRST:	ld	ix,(OUPNTR)
+	ld	hl,OUTFLG
+	ld	a,(hl)
+	or	a		; see if already on primary output
+	jr	z,orst1		; yes
+	ld	(hl),0
+	bit	F$BV,(ix+F.STAT); buffer valid?
+	call	nz,FFLUSH	; yes, save it
+	jp	c,FDBERR
+	ld	ix,OUTFD
+	ld	(OUPNTR),ix	; set new OUPNTR
+	bit	0,(ix)		; is the secondary file open?
+	jr	z,orst1		; no
+	ld	a,(ix+F.CNT)	; yes, were we in the middle of a
+	or	(ix+F.CNT+1)	;  write operation?
+	call	nz,FREAD	; yes, reload block
+	jp	c,FDBERR
+orst1:	jp	GETNAM		; get filename into FILBUF and return
+
+; CLSFIL - Close input and output file
+;
+; This routine closes the currently selected input and output files,
+; clears the output file open flag and does any EB renaming needed.
+;
+; Inputs:  none
+; Outputs: none
+;
+; All registers are preserved.
+
+CLSFIL::
+	SAVE
+	call	CLOSIF		; close the input file
+	jp	CLOSOF		; and the output file
+
+; CLSOUT - Close output file
+;
+; This routine closes the currently selected output file and clears the
+; output file open flag.
+;
+; Inputs:  none
+; Outputs: none
+;
+; All registers are preserved.
+
+CLSOUT::
+	SAVE
+	jp	CLOSOF		; do the close
+
+; Kill output file
+
+KILFIL::
+	; TODO!
+	ret
+
+; CLOSIF - Close input file if open
+;
+; Edit Backup and input file always ended by this subroutine
+
+CLOSIF::xor	a
+	ld	(EOFLAG),a	; clear the end of file flag
+	ld	(CHRFLG),a	; clear input character flag
+	ld	ix,(INPNTR)
+	bit	0,(ix)		; was there an open input file?
+	ret	z		; no, just exit
+	call	FCLOSE		; just close input
+	ret	nc
+	jp	FDBERR		; out on error
+
+; CLOSOF - Close output file if open
+
+CLOSOF::ld	ix,(OUPNTR)
+	bit	0,(ix)		; was there an open output file?
+	ret	z		; no, just exit
+	call	FCLOSE		; close it already
+	ret	nc
+	jp	FDBERR		; out on error
+
+; Get name string of open file
+
+; This routine returns the fully expanded file name string of the file
+; open on the indicated FDB in the filename buffer.
+
+GETNAM::ld	de,FILBUF
+	bit	0,(ix)		; is the file open?
+	jr	z,getn3		; no, return empty name
+	ld	l,(ix+F.FCB)
+	ld	h,(ix+F.FCB+1)
+	push	hl
+	ld	bc,F.ATTR
+	add	hl,bc
+	ld	c,(hl)
+	pop	hl
+	ld	a,c
+	and	FN.DEV		; device specified?
+	jr	z,getn1		; no
+	push	hl
+	push	bc
+	ld	bc,F.DEV
+	add	hl,bc
+	ldi			; yes, store device name
+	ldi
+	ld	a,(hl)
+	ex	de,hl
+	call	CVTBD		; and unit number
+	ld	(hl),':'	; follow with a colon
+	inc	hl
+	ex	de,hl
+	pop	bc
+	pop	hl
+getn1:	ld	a,c
+	and	FN.DIR		; directory specified?
+	jr	z,getn2		; no
+	push	hl
+	push	bc
+	ld	bc,F.DIR
+	add	hl,bc
+	ld	b,8
+	ld	a,'['
+	ld	(de),a
+	inc	de
+	call	CPNAM		; yes, store directory name
+	ld	a,']'
+	ld	(de),a
+	inc	de
+	pop	bc
+	pop	hl
+getn2:	push	bc
+	push	hl
+	ld	bc,F.NAME
+	add	hl,bc
+	ld	b,8
+	call	CPNAM		; store file name
+	ld	a,'.'
+	ld	(de),a		; store dot separator
+	inc	de
+	pop	hl
+	push	hl
+	ld	bc,F.EXT
+	add	hl,bc
+	ld	b,3
+	call	CPNAM		; store extension
+	pop	hl
+	pop	bc
+	ld	a,c
+	and	FN.VER		; explicit version?
+	jr	z,getn3		; no
+	ld	a,';'
+	ld	(de),a		; yes, add a semicolon
+	inc	de
+	ld	bc,F.VER
+	add	hl,bc
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ex	de,hl
+	xor	a
+	call	CVTWD		; and store the version number
+	ex	de,hl
+getn3:	xor	a
+	ld	(de),a		; end with a null
+	ret
+
+CPNAM:	ld	a,(hl)
+	cp	' '
+	ret	z
+	ld	(de),a
+	inc	hl
+	inc	de
+	djnz	CPNAM
+	ret
+
+; GETBUF - Get buffer from input
+;
+; This routine reads the input file into the text buffer. When called,
+; it reads until either:
+;
+;	1) The buffer is nearly full.
+;	2) A Form Feed is encountered.
+;	3) End of File is encountered.
+;
+; Inputs:
+;
+;	HL = pointer to area to read into
+;	BC = buffer space available (bytes)
+;	DE = amount of space to leave free
+;
+; Outputs:
+;
+;	EOFLAG = -1 if End of File was reached
+;	       =  0 otherwise
+;	FFFLAG = -1 if read terminated with a Form Feed
+;	       =  0 otherwise
+;	ZZ     = updated end of buffer
+;
+; If the record ends with Form Feed, it is not entered into the buffer
+; and the read is terminated. After each record has been read, if there
+; are fewer than DE characters in the buffer, the read is also terminated.
+
+GETBUF::
+	SAVE
+	ld	ix,(INPNTR)	; get FDB pointer
+	bit	0,(ix)		; test for open file available
+	jr	nz,get1
+	ERROR	NFI,<"No file for input">
+
+get1:	xor	a
+	ld	(FFFLAG),a	; clear Form Feed flag for return
+	ld	(CHRFLG),a
+	ld	a,(EOFLAG)
+	or	a		; already at End-of-File?
+	ret	nz		; yes, just exit
+
+; Here to get next input record moved into TECO's text buffer.
+
+NEXREC:
+;;	call	.MARK		; save input file position
+	push	hl		; save text pointer
+
+get2:	call	FGETC		; get a char
+	jr	c,INERR		; some input error
+
+	cp	CTRLZ		; end of file?
+	jr	z,get6
+
+	ld	(hl),a		; store the character
+	inc	hl
+	dec	bc		; decrement space count
+
+	cp	LF		; is it Line Feed?
+	jr	z,ENDREC	; yes
+	cp	FF
+	jr	z,GOTFF
+
+	ld	a,(CHRFLG)
+	or	a		; is this the first record?
+	jr	nz,get4		; no
+
+; TODO:
+; - if this is the first record, compare BC against 128 and not against
+;   DE. Also, if the last char stored was a CR, store the following LF
+;   (or, if the next char pair is CR/LF, store both!):
+
+	push	de
+	ld	de,128
+	call	CPBCDE
+	pop	de
+	jr	nc,get2
+	;...
+	jr	IBFDON
+
+get4:	call	CPBCDE		; see how much space is left
+	jr	c,IBFDON	; if less than threshold, quit
+	jr	get2
+
+ENDREC:	call	CPBCDE
+	jr	c,get3
+	ld	a,-1
+	ld	(CHRFLG),a
+	inc	sp		; drop saved text pointer
+	inc	sp
+	jr	NEXREC		; get next record
+
+get3:	ld	a,(CHRFLG)
+	or	a		; is this the first record?
+	jr	z,IBFDON	; yes, a partial one
+;;	call	.POINT		; else restore last saved file position
+	pop	hl		; restore last saved text pointer
+	jr	get5		; discard the last partial record and exit
+
+get6:	ld	a,-1
+	ld	(EOFLAG),a
+	jr	IBFDON
+
+; Form Feed encountered in input
+
+GOTFF:	ld	a,-1
+	ld	(FFFLAG),a	; set FF flag
+	dec	hl		; but don't enter FF in buffer
+
+; End of input: either we hit a Form Feed or End of File, or the buffer
+; is full. Compute number of characters read and return.
+
+IBFDON:	pop	bc		; discard saved text pointer
+get5:	ld	de,(TXSTOR)
+	or	a
+	sbc	hl,de		; compute total byte count in buffer
+	ld	(ZZ),hl		; set new end of buffer
+	ret			; and out
+
+; To here on random input errors
+
+INERR:	cp	E.EOF		; see if we hit End of File
+	jp	nz,FDBERR	; no
+	ld	a,-1
+	ld	(EOFLAG),a	; yes, set End of File flag
+	jr	IBFDON		; and exit
+
+; PUTBUF - Put buffer in output file
+;
+; This routine outputs the designated portion of the buffer to the output
+; file currently open.
+;
+; Inputs:
+;
+;	HL =	pointer to start of buffer
+;	BC =	number of characters to output
+;	A  = -1	if a Form Feed is to be appended to the output
+;	      0	if output is to be done as is
+;
+; Outputs:
+;
+;	None
+;
+; All registers are preserved.
+
+PUTBUF::
+	SAVE
+	ld	ix,(OUPNTR)
+	bit	0,(ix)		; is there open output file?
+	jr	nz,put1		; if yes, proceed
+	ERROR	NFO,<"No file for output">
+
+put1:	push	af		; save Form Feed flag
+put2:	ld	a,b
+	or	c		; done?
+	jr	z,done		; yes -- output the last then
+	dec	bc		; count off a character
+	ld	a,(hl)		; get next character from caller's buffer
+	inc	hl
+	call	FPUTC
+	jr	nc,put2		; go look at next record
+	pop	bc
+	jp	FDBERR
+
+; Here when caller's buffer is complete
+
+done:	pop	af		; restore the Form Feed flag
+	or	a		; really do a final FF?
+	ret	z		; no
+	ld	a,FF		; yes, set to do a final FF
+	CALL	FPUTC		; do the last put
+	ret	nc		; OK, return
+	jp	FDBERR		; report error and exit
+
+; Rewind input stream
+
+BACKUP::
+	; TODO!
+	ret
+
+; INDCLS - Close the indirect file and return to terminal input.
+;
+; Inputs:  None
+;
+; Outputs:
+;
+;	All registers preserved
+
+INDCLS::
+	ld	a,(INDIR)	; close the indirect file if it's open
+	or	a
+	ret	z		; return if not open
+	ld	ix,INDFD
+	call	FCLOSE		; close it
+	ld	a,(CCLFLG)
+	or	a		; see if command line is waiting
+	ret	nz		; return if yes
+	xor	a
+	ld	(INDIR),a	; else back to terminal input
+	ret
+
+; INDER1 - I/O error from indirect file read, give error message
+;	   and close the indirect file.
+;
+; Inputs:
+;	A = error code
+;
+; Outputs:
+;	All registers clobbered
+
+INDER1:	cp	E.EOF		; check for EOF
+	jr	z,INDCLS	; if so, just close quietly
+	ld	hl,INDERM	; HL, BC = error descriptor
+	ld	bc,INDERS
+	CALL	PRINT		; print the error message
+	ld	hl,ETYPE	; clean out non-standard ET flags
+	ld	a,(hl)
+	res	T0$BIN,a
+	res	T0$NCH,a
+	res	T0$CCO,a
+	res	T0$CKE,a
+	ld	(hl),a
+	inc	hl
+	res	T1$CC,(hl)
+	bit	T0$XIT,a	; see if exit on error requested
+	jp	nz,TEXIT	; yes
+	xor	a
+	ld	(CCLFLG),a	; no, throw away CCL command line if init fails
+	jr	INDCLS		; close indirect file and return
+
+; Message for I/O error on indirect file
+
+INDERM:	db	CR,LF,"I/O error reading indirect file",CR,LF
+INDERS	equ	$-INDERM
+
+;-----------------------------------------------------------------------
+
+SUBTTL	RSX180/280 File I/O routines
+
+; Open file for read
+
+FOPEN::	bit	F$OPEN,(ix+F.STAT)
+	scf
+	ret	nz		; error, file is already open
+	ld	a,(ix+F.LUN)
+	ld	(acrqio+Q.LUN),a; set LUN in QIO block
+	ld	l,(ix+F.FCB)
+	ld	h,(ix+F.FCB+1)
+	ld	(acrqio+Q.P1),hl; set FDB address in QIO block
+	call	ALUN		; assign LUN
+	ret	c		; on error, return
+	ld	hl,0
+	ld	(acrqio+Q.P2),hl
+	ld	(acrqio+Q.P3),hl
+	ld	hl,acrqio
+	SC	.QIO		; open the file for read
+	ret	c		; return error if request failed
+	ld	a,(IOSTAT)	; else check status
+	or	a		; success?
+	scf
+	ret	nz		; no, return error
+	set	F$RD,a		; else set read mode bit
+	jr	fcr1		; and finish via common code
+
+; Create new file and open for write
+
+FCREAT::bit	F$OPEN,(ix+F.STAT)
+	scf
+	ret	nz		; error, file is already open
+	ld	a,(ix+F.LUN)
+	ld	(acwqio+Q.LUN),a; set LUN in QIO block
+	ld	l,(ix+F.FCB)
+	ld	h,(ix+F.FCB+1)
+	ld	(acwqio+Q.P1),hl; set FDB address in QIO block
+	call	ALUN		; assign LUN
+	ret	c		; on error, return
+	ld	hl,0
+	ld	(acwqio+Q.P2),hl
+	ld	(acwqio+Q.P3),hl
+	ld	hl,acwqio
+	SC	.QIO		; create the file
+	ret	c		; return error if the request failed
+	ld	a,(IOSTAT)	; else chack status
+	or	a		; success?
+	scf
+	ret	nz		; no, return error
+	set	F$WR,a		; else set write mode bit
+fcr1:	set	F$OPEN,a	; set file open bit
+	ld	(ix+F.STAT),a	; store mode bits
+	ld	a,(ix+F.LUN)
+	ld	(raqio+Q.LUN),a	; set LUN in QIO block
+	ld	hl,raqio
+	SC	.QIO		; read file attributes
+	jr	c,fcr2		; request failed, skip
+	ld	a,(IOSTAT)	; chack status
+	or	a		; success?
+	jr	nz,fcr2		; no skip
+	ld	hl,FINFO
+	ld	e,(ix+F.FCB)
+	ld	d,(ix+F.FCB+1)
+	push	de
+	ld	bc,F.VER+2
+	ldir			; else update FDB with full file name
+	pop	de
+	ld	hl,F.ATTR
+	add	hl,de
+	ld	(hl),FN.DEV OR FN.DIR OR FN.NAME OR FN.EXT OR FN.VER
+fcr2:	xor	a
+	ld	(ix+F.CNT),a	; clear char count
+	ld	(ix+F.CNT+1),a
+	ld	(ix+F.BLK),a	; reset block number
+	ld	(ix+F.BLK+1),a
+	ld	(ix+F.BLK+2),a
+	ld	(ix+F.BLK+3),a
+	ret			; return success
+
+; Assign LUN to device
+
+ALUN:	ld	de,F.DEV
+	add	hl,de
+	ld	e,(hl)		; get device name
+	inc	hl
+	ld	d,(hl)
+	inc	hl
+	ld	c,(hl)		; and unit
+	ld	b,a
+	SC	.ALUN		; assign LUN
+	ret
+
+; Close file
+
+FCLOSE::bit	F$OPEN,(ix+F.STAT)
+	scf
+	ret	z		; error, file not open
+	or	a
+	bit	F$WR,(ix+F.STAT); file open for write?
+	jr	z,fcls1		; no
+	bit	F$BV,(ix+F.STAT); buffer valid?
+	call	nz,FFLUSH	; yes, flush buffer
+	ret	c		; on error, return
+fcls1:	ld	a,(ix+F.LUN)
+	ld	(deaqio+Q.LUN),a; set LUN in QIO block
+	ld	hl,deaqio
+	SC	.QIO		; close the file
+	ret	c		; return if the request failed
+	ld	(ix+F.STAT),0	; clear all status bits
+	ld	a,(IOSTAT)	; get status
+	or	a		; success?
+	ret	z		; yes
+	scf			; else return with CY set
+	ret
+
+; Get next char from input buffer
+
+FGETC::	call	SAVRG		; save BC,DE,HL
+	or	a
+	bit	F$BV,(ix+F.STAT); buffer valid?
+	call	z,FREAD		; no, refill
+	ret	c		; on error, return
+	ld	l,(ix+F.BUF)	; load buffer address
+	ld	h,(ix+F.BUF+1)
+	ld	e,(ix+F.CNT)	; load character count
+	ld	d,(ix+F.CNT+1)
+	add	hl,de		; index into buffer
+	ld	c,(hl)		; fetch char
+	inc	de		; inc character count
+	ld	l,(ix+F.LEN)	; how many characters in buffer
+	ld	h,(ix+F.LEN+1)
+	call	CPDEHL		; at end of buffer data?
+	jr	c,fgc1		; no
+	call	NXTBLK		; yes, prepare to read next block
+	res	F$BV,(ix+F.STAT); invalidate buffer
+	ld	de,0		; reset char count
+fgc1:	ld	(ix+F.CNT),e	; update char count
+	ld	(ix+F.CNT+1),d
+	ld	a,c		; and return char in A
+	or	a		; with CY clear
+	ret
+
+; Read file block
+
+FREAD:	bit	F$OPEN,(ix+F.STAT)
+	scf
+	ret	z		; error, file not open
+	bit	F$RD,(ix+F.STAT)
+	ret	z		; error, file not open for read
+	ld	a,(ix+F.LUN)
+	ld	(rdqio+Q.LUN),a	; set LUN in QIO block
+	ld	l,(ix+F.BUF)
+	ld	h,(ix+F.BUF+1)
+	ld	(rdqio+Q.BUF),hl; set buffer address in QIO block
+	ld	hl,rdqio
+	call	SETBLK		; set block number in QIO block
+	SC	.QIO		; read block
+	ret	c		; return error if request failed
+	ld	a,(IOSTAT)	; else check status code
+	or	a		; success?
+	scf
+	ret	nz		; no, return with CY set
+	ld	hl,(IOSTAT+2)	; else fetch number of bytes read
+	ld	(ix+F.LEN),l	; and update file descriptor
+	ld	(ix+F.LEN+1),h
+	ld	a,h
+	or	l		; anything actually read?
+	ld	a,E.EOF
+	scf
+	ret	z		; no, return EOF error
+	set	F$BV,(ix+F.STAT); else validate buffer
+	xor	a		; and return success
+	ret
+
+; Store char in output buffer
+
+FPUTC::	call	SAVRG		; save BC,DE,HL
+	ld	l,(ix+F.BUF)	; load buffer address
+	ld	h,(ix+F.BUF+1)
+	ld	e,(ix+F.CNT)	; and character count
+	ld	d,(ix+F.CNT+1)
+
+; TODO: if F.CNT <> 0 and F$BV is not set, reload the record!
+; (switching primary/secondary files invalidated the buffer!)
+
+	add	hl,de		; index into buffer
+	ld	(hl),a		; store the char
+	set	F$BV,(ix+F.STAT); set buffer valid bit
+	inc	de		; inc char count
+	ld	(ix+F.CNT),e	; and update file descriptor
+	ld	(ix+F.CNT+1),d
+	ld	hl,512		; buffer size
+	call	CPDEHL		; end of buffer reached?
+	ccf
+	ret	nc		; no, return success
+	call	FWRITE		; else write block to disk
+	ret	c		; on error, return
+	call	NXTBLK		; inc block number
+	res	F$BV,(ix+F.STAT); invalidate buffer
+	ld	de,0
+	ld	(ix+F.CNT),e	; reset char count
+	ld	(ix+F.CNT+1),d
+	xor	a		; and return success
+	ret
+
+; Flush output file
+
+FFLUSH:	ld	e,(ix+F.CNT)	; get char count
+	ld	d,(ix+F.CNT+1)
+	ld	a,d
+	or	e		; zero?
+	ret	z		; yes, return - nothing to do
+	; fall thru
+
+; Write file block
+
+FWRITE:	bit	F$OPEN,(ix+F.STAT)
+	scf
+	ret	z		; error, file not open
+	bit	F$WR,(ix+F.STAT); file open for write?
+	ret	z		; no, return error
+	ld	a,(ix+F.LUN)
+	ld	(wrqio+Q.LUN),a	; set LUN in QIO block
+	ld	l,(ix+F.BUF)
+	ld	h,(ix+F.BUF+1)
+	ld	(wrqio+Q.BUF),hl; set buffer address in QIO block
+	ld	l,(ix+F.CNT)
+	ld	h,(ix+F.CNT+1)
+	ld	(wrqio+Q.LEN),hl; set write length in QIO block
+	ld	hl,wrqio
+	call	SETBLK		; set block number in QIO block
+	SC	.QIO		; write the block
+	ret	c		; return error if the request failed
+	ld	a,(IOSTAT)	; else check status
+	or	a		; success?
+	ret	z		; yes
+	scf			; else return with CY set
+	ret
+
+; Set block number in QIO block
+
+SETBLK:	push	hl
+	ld	bc,Q.BLK
+	add	hl,bc
+	ex	de,hl
+	push	ix
+	pop	hl
+	ld	bc,F.BLK
+	add	hl,bc
+	ld	bc,4
+	ldir
+	pop	hl
+	ret
+
+; Increment block number in QIO block
+
+NXTBLK:	push	ix
+	pop	hl
+	ld	de,F.BLK
+	add	hl,de
+	inc	(hl)
+	ret	nz
+	inc	hl
+	inc	(hl)
+	ret	nz
+	inc	hl
+	inc	(hl)
+	ret	nz
+	inc	hl
+	inc	(hl)
+	ret
+
+; Get current file r/w position
+
+FPOS:	; TODO
+
+	ret
+
+; Seek to the specified r/w position
+
+FSEEK:	; TODO:
+	; if seek_rec != current_rec:
+	;    if modif bit is set write current_rec
+	;    read seek_rec
+	;    current_rec := seek_rec
+	; current_pos := seek_offset
+
+	ret
+
+; Parse a file name and fill up a FCB.
+; Input: IX -> file descriptor
+;        HL -> file name string
+;        DE -> default extension
+
+PARSE::	ld	c,(ix+F.FCB)
+	ld	b,(ix+F.FCB+1)
+	push	bc
+	ex	(sp),ix
+	call	pfn0
+	pop	ix
+	ret
+
+pfn0:	push	de
+	call	PFN		; parse string
+	pop	de
+	ret	c
+	ld	a,(ix+F.ATTR)
+	and	FN.EXT
+	ret	nz		; explicit extension supplied, exit
+	ld	a,d
+	or	e
+	ret	z		; no default extension, return
+	push	ix
+	pop	hl
+	ld	bc,F.EXT
+	add	hl,bc		; point to extension field on the FCB
+	ld	b,3
+pfn1:	ld	a,(de)
+	or	a
+	jr	z,pfn2
+	call	UPPERC
+	ld	(hl),a
+	inc	hl
+	inc	de
+	djnz	pfn1
+pfn2:	ld	a,(ix+F.ATTR)
+	or	FN.EXT
+	ld	(ix+F.ATTR),a
+	ret			; return success (CY clear)
+
+; Copy FDB, IX = src, DE = dst
+
+FDBCPY:	ld	l,(ix+F.FCB)	; get address of src file name block
+	ld	h,(ix+F.FCB+1)
+	ex	de,hl
+	ld	bc,F.FCB
+	add	hl,bc
+	ld	a,(hl)		; get address of dst file name block
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ex	de,hl
+	push	de
+	ld	bc,FDBSZ
+	ldir			; copy the file name block
+	pop	hl
+	ld	bc,F.ATTR
+	add	hl,bc
+	ld	a,(hl)
+	and	NOT FN.VER	; force new version
+	ld	(hl),a
+	ret
+
+;-----------------------------------------------------------------------
+
+; Check for ^C trap
+
+STOP?::	push	hl
+	ld	hl,CCFLG
+	ld	a,(hl)		; get AST ^C flag
+	ld	(hl),0		; clear it for next time
+	pop	hl
+	or	a		; ^C detected?
+	ret	z		; no, return with CY clear
+	scf			; yes, return with CY set
+	ret
+
+;-----------------------------------------------------------------------
+
+; FLAGRW - Intercept flag modifications
+;
+; This routine is called by all TECO commands reading or writing the
+; various flags. The only one of concern is the reading of the EJ flag.
+;
+; Inputs: (if A <> 0)
+;
+;	HL = new flag value (if r3 = -1)
+;	IX = flag address
+;	C  = -1 if flag is being written
+;	  <> -1 if flag is being read
+;
+; Outputs:
+;
+;	none
+;
+; All registers preserved
+;
+; Inputs: (if A = 0)
+;
+;	HL = -1 => return an operating system dependent unique value
+;	      0 => return a job/task/process unique value (0 to 99)
+;	      1 => return job's/task's/process's keyboard number
+;	      2 => return job's/task's/process's PPN/UIC
+;
+; outputs:
+;
+;	HL = returned value
+
+FLAGRW::
+	or	a		; is it for EJ?
+	ret	nz		; no
+	ld	a,l
+	inc	a		; change EJ code from -1 to 2 into 0 to 3
+	cp	3+1		; now check the code's validity
+	ret	nc 		; it's invalid, just return the call arg
+	add	a,a		; make 0 to 3 into 0 to 6 for word offset
+	ld	hl,OPSYS
+	call	ADDHLA
+	ld	a,(hl)		; and fetch the correct value
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ret
+
+;-----------------------------------------------------------------------
+
+; ALLERR - Error report routine
+;
+; This routine is called whenever TECO is about to report an error. The
+; routine unconditionally clears any indirect file and flushes any type
+; ahead. If the exit-on-error flag is set, it exits.
+;
+; Inputs:
+;
+;	DE = RAD-50 error code
+;
+; Outputs:
+;
+;	None
+
+ALLERR::
+	xor	a
+	ld	(CCLFLG),a	; throw away CCL command line if init fails
+	ld	hl,ETYPE
+	res	T0$BIN,(hl)	; clean out non-standard ET flags
+	res	T0$NCH,(hl)
+	res	T0$CCO,(hl)
+	res	T0$CKE,(hl)
+	inc	hl
+	res	T1$CC,(hl)
+	push	de
+	call	INDCLS		; close the indirect command file
+	pop	de
+	ld	hl,ETYPE
+	bit	T0$XIT,(hl)	; see if exit on error requested
+	ret	z		; no, print message and proceed
+	pop	hl
+	call	jphl		; use coroutine linkage to print message
+	jp	EXERR		; and then exit
+
+jphl:	jp	(hl)
+
+;-----------------------------------------------------------------------
+
+	dseg
+
+; The following 3 buffers share the same space, GTKBUF is the largest.
+
+; TODO: use TECO's STRING buffer for this.
+
+LUNINF:				; LUN info buffer, shared with LCBBUF
+LCBBUF:				; LCB info buffer
+GTKBUF:	ds	GTKSZ		; task info buffer
+
+ttqio1:	QIOW$	IO.WLB,TTYLUN,TTYEFN,IOSTAT,,<TYOBUF,,>
+ttqio2:	QIOW$	SF.GMC,TTYLUN,TTYEFN,IOSTAT,,<TTCHAR,6>
+
+IOATA	equ	IO.ATT OR (TF.AST SHL 8)
+
+ttqio3:	QIOW$	IOATA,TTYLUN,ATTEFN,IOSTAT,,<TTAST>
+ttqio4:	QIOW$	IO.DET,TTYLUN,ATTEFN,IOSTAT,,<>
+
+TTCHAR:	db	TC.SMR,0	; arg list to read lower case mode
+TTSCOP:	db	TC.SCP,0	;  and CRT rubout mode
+TTTYPE:	db	TC.ANS,0	;   and terminal type
+
+IOSTAT:	ds	4
+
+TTQ:	ds	1		; IPOS
+	ds	1		; OPOS
+	ds	64		; BUF
+
+CCFLG:	ds	1
+
+LMODE:	ds	2		; Ctrl/T mode (lo-byte) and delim mode (hi)
+
+CMDBUF:	ds	256
+CMDPTR:	dw	CMDBUF
+CMDCNT:	dw	0
+
+INDOFL:	ds	1
+
+MCRTDB:	db	'MCR...'	; task name
+	dw	0,0		; address of command line and length
+	db	0,0,0		; attr, user, group (not used)
+	db	'TI',0		; terminal device and unit (not used)
+	dw	0,0		; no data block to send
+
+IOACR	equ	IO.ACC OR ((SF.ACR OR SF.SHR) SHL 8)
+
+acrqio:	QIOW$	IOACR,INLUN,FILEFN,IOSTAT,,<,0,0>
+acwqio:	QIOW$	IO.CRE,OUTLUN,FILEFN,IOSTAT,,<,0,0>
+
+deaqio:	QIOW$	IO.DEA,INLUN,FILEFN,IOSTAT
+
+rdqio:	QIOW$	IO.RVB,INLUN,FILEFN,IOSTAT,,<,512,,,,>
+wrqio:	QIOW$	IO.WVB,OUTLUN,FILEFN,IOSTAT,,<,512,,,,>
+
+raqio:	QIOW$	IO.RAT,INLUN,FILEFN,IOSTAT,,<FINFO,FINFSZ>
+
+INDFD::	db	0
+	db	CMDLUN
+	dw	INDFCB
+	dw	0,0,0,0
+	dw	INDBUF
+
+INPFD::	db	0
+	db	INLUN
+	dw	INPFCB
+	dw	0,0,0,0
+	dw	INPBUF
+
+OUTFD::	db	0
+	db	OUTLUN
+	dw	OUTFCB
+	dw	0,0,0,0
+	dw	OUTBUF
+
+INPFD2::db	0
+	db	INLUN2
+	dw	INPFC2
+	dw	0,0,0,0
+	dw	INPBUF
+
+OUTFD2::db	0
+	db	OULUN2
+	dw	OUTFC2
+	dw	0,0,0,0
+	dw	OUTBUF
+
+SCHFD::	db	0
+	db	ENLUN
+	dw	DIRFCB
+	dw	0,0,0,0
+	dw	DIRBUF
+
+INDFCB:	ds	FDBSZ
+INDBUF:	ds	512
+
+INPFCB:	ds	FDBSZ
+INPBUF:	ds	512
+
+OUTFCB:	ds	FDBSZ
+OUTBUF:	ds	512
+
+INPFC2:	ds	FDBSZ
+OUTFC2:	ds	FDBSZ
+
+DIRFCB:	ds	FDBSZ
+DIRBUF:	ds	512		; TODO: 16?
+
+FINFO:	ds	FINFSZ
+
+	END

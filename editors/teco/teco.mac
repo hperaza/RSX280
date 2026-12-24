@@ -1,0 +1,5181 @@
+	TITLE	TECO-Z80 - A Z80 port of TECO-11
+SUBTTL	TECO-Z80
+
+; for debug:
+public	SIZETX,ADJ,QADJ
+
+	.Z80
+
+;	Z80 TECO
+;
+;	Z80 TECO is a brute-force translation of TECO-11 V39.
+;
+;	TECO-11, in turn, began as a brute force translation of TECO-8
+;	by Hank Maurer and Bob Hartman at Ford of Cologne, West Germany.
+;
+;	TECO-8 came from a program originally written by Russell Hamm,
+;	way back when... it was modified for OS/8 by the O.M.S.I. crew,
+;	speeded up, shortened, and made PDP-10 compatible by Richard Lary
+;	of DEC with assistance from Mario Denobli of the P?S. The brute
+;	force translation was further munged and altered by Mark Bramhall
+;	of DEC to bring it into more standard PDP-11 code and make a
+;	high/low segment split. Memory size expansion was added. Further
+;	PDP-10 compatibility was done by Anton Chernoff. Various new
+;	commands and features were added again.
+;
+;	The original TECO was written by Dan Murphy for the PDP-1 at MIT.
+
+	IDENT	/V39.00/
+
+VERSON	equ	39		; version number
+
+	include	TECO.INC
+
+SUBTTL	Internal Globals
+
+; Main entry point and Global equates
+
+public	VERSON	; TECO's version number (see first listing page)
+
+public	TECO	; "Dead start" entry point
+; Note:	Enter TECO here with the read/write data area all set up.
+;	TECO will set (reset) the SP stack itself.
+
+public	TECOCR	; "Start" entry point with CR/LF output
+; Note:	Enter TECO here with the read/write area all set up. The SP
+;	stack must be valid, but TECO will set (reset) the SP stack
+;	soon. A carriage return/line feed pair is output before
+;	(re-)starting TECO.
+
+extrn	RWSIZE	; Size of TECO's read/write area in bytes
+
+public	TECOCH	; Location of the default command jump dispatch table
+; Note:	This is the default command jump dispatch table for TECO
+;	commands. It is 204 bytes in length corresponding to a word
+;	entry for every ASCII code between 0 and 96 inclusive and a
+;	word entry for every ASCII code between 123 and 127 inclusive.
+;	The address TECOCH is the normal address stored in TECOJP for
+;	use as the command jump dispatch table.
+
+public	ILLERR	; Location of the general "Illegal Command" error
+; Note:	Patching the jump dispatch table (which starts at TECOJP,
+;	indexed by ASCII character code in range 0 to 96 times 2
+;	or by ASCII character code in range 123 to 127 minus 26 times 2
+;	for word addressing) to point to this location will disable
+;	the corresponding command in TECO. For example, patching
+;	offset 178, which is 89 times 2, which is the ASCII code
+;	for 'Y', to point to the location ILLERR will disable the
+;	Yank command.
+
+public	CNV8BT	; Location of the 8-bit character conversion table
+; Note:	This table has a word entry for every character code between 128
+;	and 255 inclusive. For legal DEC multi-national character codes,
+;	the entry is the two character compose sequence in ASCII (and bit
+;	15 is clear). For unused and/or illegal character codes, the
+;	entry is the two-character hexidecimal representation of the code
+;	and has bit 15 set.
+
+; Special access to TECO's command interpreter loop
+
+public	CMDDNE	; Command Done location in interpreter loop
+; Note:	When a command completes it returns to this location. The
+;	normal contents of this location is "ld a,(NFLG)". You can
+;	overlay these three bytes with a "call xxx" instruction to call
+;	some special command completion subroutine; just be sure to
+;	end your routine with "ld a,(NFLG)" immediately before the
+;	"ret" instruction.
+
+; Special access to some of TECO's routines
+
+public	CRLF
+; Out:	A is clobbered
+;
+; Note:	This routine will print <CR>/<LF> on the terminal.
+
+public	CRLFNO
+; Out:	A is clobbered
+;
+; Note:	This routine will cancel any Ctrl/O and then print <CR>/<LF>
+;	on the terminal.
+
+public	DIVD
+; In:	DE = dividend (unsigned)
+;	BC = divisor (unsigned)
+;
+; Out:	DE = answer (unsigned)
+;	HL = remainder (unsigned)
+;	BC is unchanged
+
+public	MULTD
+; In:	DE = multiplicand (unsigned)
+;	BC = multiplier (unsigned)
+;
+; Out:	DE = high order word of product (unsigned)
+;	HL = low order word of product (unsigned)
+;	BC is unchanged
+
+public	IOERR
+; In:	DE =  RAD50 of an error code (3 alphanumerics)
+;	HL -> a null-terminated ASCII string explaining the error
+;	   =  0 if no explanation string
+;
+; Note:	This is an error call and no return to the caller is made.
+
+public	IOERRS
+; In:	DE =  RAD50 of an error code (3 alphanumerics)
+;	HL -> a null-terminated ASCII string explaining the error
+;	   =  0 if no explanation string
+;	BC =  0 as a signal to also print the filename buffer
+;
+; Note:	This is an error call and no return to the caller is made.
+
+public	PRTLIN
+; Out:	A, BC, DE, HL are clobbered
+;
+; Note:	This routine will (re-)print the most recent TECO command
+;	line using the TECOIO routines TYPE and PRINT.
+
+public	SIZEQR
+; In:	HL = desired size in bytes of the Q-register area (between 0
+;	     and 32767)
+;
+; Out:	If call succeeded then the carry is set.
+
+public	UPPERC
+; In:	A =  character to convert to upper case if it's lower case
+;
+; Out:	A =  character converted to upper case if it was lower case
+;
+; Note:	this routine is simply an "upcase" routine.
+
+public	ZEROD
+; In:	N      = number to convert to ASCII
+;	NMRBAS = radix (8, 10 or 16)
+;
+; Out:	A, BC, DE, HL are clobbered
+;
+; Note:	The format of this call is:
+;
+;	ld	ix,subr
+;	call	ZEROD
+;
+;	where the "subr" is the character output routine. "subr" will
+;	be called for every character of the conversion with the character
+;	in reg A. "subr" can clobber all registers except IX, HL, and DE.
+
+;public	$E$???
+; Note:	The various errors that TECO issues are all globalized with a
+;	symbol of the form $E$??? where the ??? is the three character
+;	error abbreviation. $E$MEM is the memory overflow error, for
+;	example.
+;
+;	These are error calls and no return to the caller is made.
+
+public	.III.I
+; In:	A = character to insert @ "dot"
+;
+; Out:	A, BC, DE, HL are clobbered
+
+public	.VVV.V
+; In:	HL = the number of lines (plus or minus) to move "dot" (which
+;	is the variable P) from where "dot" currently stands. (Note: the
+;	argument behaves just like the L command to TECO.)
+;
+; Out:	HL = the new "dot" as a relative value (i.e., 0 <= HL <= ZZ)
+;	P has also been updated to the same value.
+;	A, BC, DE are clobbered
+;
+; Note:	This routine is used by TECO for the L command. If it is not
+;	desired that "dot" should be altered, then the caller must
+;	save P before the call and restore it upon return.
+
+public	.YYY.Y
+; Out:	A, BC, DE, HL are clobbered
+;
+; Note:	This is special access to TECO's routine for the Y (Yank)
+;	command. If some error occurs during the yank no return will
+;	be made to the caller.
+
+SUBTTL	Read/Write areas used by TECO
+
+; There are four different read/write areas:
+;
+; 1) The main read/write area (TECO's critical data [and "watch" static data])
+;
+;	This area is divided into two adjacent sections:
+;
+;	Section #1 - TECO's critical data
+;
+;		Length:	defined (for TECOIO) by the TECO defined
+;			global RWSIZE. This is this section's size
+;			in bytes.
+;		Where:	normally after the various TECO buffers (see area #3)
+;			and before the text, "watch" and Q-register storage
+;			area.
+;		Setup:	This whole section must be cleared to all zero
+;			except for the following items:
+;				TECOSP (see area #2)
+;				TECOPD, PDL, SCHBUF, FILBUF, TAGBUF
+;					(see area #3)
+;				TXSTOR, QRSTOR, ZMAX, QMAX, CURFRE
+;					(see area #4)
+;				INPNTR, OUPNTR (see TECOIO subroutines)
+;				TECOJP (see internal globals)
+;				ETYPE  (set to, at least, T0$XIT)
+;				OUTDNE (set to -1)
+;				SYMSPC (special symbol character if
+;					A-Z, ., and $ doesn't suffice)
+;
+;	Section #2 - "watch" static data [optional]
+;
+;		Length:	The optional module CRTRUB initially defines the
+;			length of this section. If "watch" is not configured
+;			or CRTRUB decides that the terminal is not supported
+;			by "watch", the length will be zero and remain zero.
+;		Where:	Assumed immediately after section #1 above.
+;		Setup:	This whole section must be cleared to all zero
+;			before the initial call, if any, to CRTRUB is made.
+;
+; 2) The SP stack area (for TECO and TECOIO usage)
+;
+;	Length:	Whatever seems reasonable (128 bytes seems a good guess).
+;	Where:	TECOIO initially sets the stack pointer (SP) to point to
+;		the end of this area +2. In addition, TECOIO sets TECOSP
+;		to also point to the end of this area +2 (i.e., SP stack
+;		reset value).
+;	Setup:	None needed.
+;
+; 3) The push-down list, search buffer, filename buffer, and tag buffer
+;
+;	Length:	Whatever seems reasonable (64 bytes for the push-down list
+;		and 128 bytes each for the search, filename, and tag buffers
+;		seem goodly numbers). Note that these four areas are combined
+;		into one area. TECO depends on the fact that this is true!
+;		Furthermore, the push-down list must be the lowest in address
+;		space, the search buffer is next, the filename buffer is next,
+;		and the tag buffer must be the highest in address space.
+;	Where:	TECOIO points to this area by setting:
+;			TECOPD and PDL to point to the area's
+;			       start (push-down list).
+;			SCHBUF to point into the middle of the
+;			       area (search buffer start).
+;			FILBUF to point into the middle of the
+;			       area (filename buffer start).
+;			TAGBUF to point into the middle of the
+;			       area (tag buffer start).
+;	Setup:	This whole area is cleared to all zero except
+;		for the last byte of the search buffer, the last
+;		byte of the filename buffer, and the last byte of
+;		the tag buffer which are set to -1.
+;
+; 4) ["Watch" dynamic data,] Text buffer, Q-registers, and free space
+;
+;	Length:	TECOIO initially defines the length of this area, but
+;		its size is capable of being expanded (if your environment
+;		allows it). The area is organized such that the "watch"
+;		dynamic data (if any) comes first (lowest in address space),
+;		text storage comes next, Q-register storage comes next,
+;		and free space (if any) comes last. Without "watch", the
+;		area's length is reflected by the sum of ZMAX plus QMAX
+;		plus CURFRE corresponding to text size, Q-register size,
+;		and free space respectively. If "watch" allocates its
+;		dynamic data, it will start where this area originally
+;		started. "Watch" will shuffle up the text and Q-registers
+;		and punish free space. If TECOIO wishes to move this area
+;		to another location, it must remember the initial starting
+;		address of the area and, when it comes time to shuffle, it
+;			1) finds the size of the data to copy by computing
+;			   ((TXSTOR)-(remembered address))+(ZMAX)+(QMAX)
+;			2) copies the data from the remembered address to
+;			   the new address
+;			3) updates TXSTOR and QRSTOR by
+;			   (new address)-(remembered address)
+;			4) sets a new remembered address
+;		the area can be moved at all TECOIO calls except the
+;		SIZER call!
+;	Where:	TECOIO sets up two pointers to this area
+;			TXSTOR points to area's start (text start)
+;			QRSTOR points to area's middle (Q-register start)
+;		and three sizes for this area
+;			ZMAX initial size of text
+;			QMAX initial size of Q-registers
+;			CURFRE initial size of free space (can be zero)
+;		one of the TECOIO subroutine calls is for expanding this
+;		area. When TECOIO expands the area (by adding memory to
+;		its end), TECOIO must update (by adding to) CURFRE to
+;		reflect the addition.
+;	Setup:	None needed (but zero wouldn't hurt).
+
+SUBTTL	Documentation of TECOIO subroutines
+
+extrn	STOP?
+; Out:	CY flag set if TECOIO wants to stop TECO.
+;
+; Note:	TECO calls this routine to determine whether TECOIO wants to stop
+;	the execution of TECO (as the result of a Ctrl/C being typed, for
+;	instance). If STOP? returns the CY flag set, TECO then calls the
+;	TECOIO subroutine STOPON (see below) for any further action.
+
+; Note that, unless a register is specifically mentioned as
+;	output from a subroutine, it must be preserved!
+
+extrn	ALLERR
+; In:	DE = RAD50 of the error code
+;
+; Note:	This call is made every time TECO detects an error. It allows
+;	for TECOIO to take any needed cleanup action required such as
+;	re-enabling echo and/or disabling any indirect command file
+;	currently active.
+;
+;	In addition, if TECOIO exits from this routine with a co-routine
+;	return, then it will get control back after the error message has
+;	been printed by TECO (less the trailing CR/LF).
+
+extrn	BACKUP
+; In:	HL = pointer to buffer start
+;	BC = number of characters to output
+;	 A = -1 means end buffer with form feed
+;	   =  0 means don't add form feed to buffer
+;	DE = -(number of pages to back up)
+;
+; Out:	If no error then carry bit is clear and:
+;	DE =  0 => the specified number of pages were backed up
+;	   <> 0 => beginning of file was hit during the backing up
+;	See error notes if error.
+;
+; Note:	This call is made for -P (backward page) commands.
+;	The current text buffer as described by A, HL, and DE is
+;	first saved on the current output stream. Then the current
+;	input stream is backed up so that the next GETBUF call
+;	will read the -(DE)th page going backwards. Note that there
+;	need not be a current output stream if BC = A = 0.
+
+extrn	CLSFIL
+; Note:	Closes the currently selected input file and output
+;	file and does any EB renaming needed.
+;
+;	If no error then carry bit is clear.
+;	See error notes if error.
+
+extrn	CLSOUT
+; Note:	Closes the currently selected output file and does any
+;	EB renaming needed.
+;
+;	If no error then carry bit is clear.
+;	See error notes if error.
+
+extrn	DELCHR
+; In:	A = deleted character
+;
+; Out:	A, BC, DE, HL can be clobbered
+;
+; Note:	This routine is called for every character "rubbed out". The
+;	most simple (and TTY compatible) implementation is to make
+;	this routine identical to the TECOIO TYPE routine.
+
+extrn	DELLIN
+; Out:	A, BC, DE, HL can be clobbered
+;
+; Note:	This routine is called every time a line is Ctrl/U'd. The
+;	most simple (and TTY compatible) implementation is to make
+;	this routine identical to the TECO's CRLF routine.
+
+extrn	FLAGRW
+; If:	A <> 0 then flag read/write
+;
+; In:	HL = value about to be set into the flag (if C = -1)
+;	IX = address of the flag
+;	C  =  -1 => setting the flag (from value in HL)
+;	   <> -1 => reading the flag (from address in IX)
+;
+; Note:	This routine allows TECOIO to detect when the user sets and/or
+;	reads TECO flag values.
+;
+; If:	A  = 0 then reading EJ flag
+;
+; In:	HL = -1 => return an operating system dependent unique value
+;	      0 => return a job/task/process unique value (0 to 99)
+;	      1 => return job's/task's/process's keyboard number
+;	      2 => return job's/task's/process's PPN/UIC
+;
+; Out:	HL = returned EJ flag value
+
+extrn	DATE
+; Out:	HL = today's date in system internal form
+
+extrn	GETBUF
+; In:	HL = pointer to buffer start
+;	BC = maximum size of transfer
+;	DE = amount of free space to leave
+;
+; Out:	If no error then carry bit is clear and:
+;	ZZ has been updated (added to) to indicate the amount
+;		transfered into the buffer
+;	FFFLAG has been set to:
+;		-1 if buffer ended with a form feed
+;		 0 if buffer ended without a form feed
+;		Note: the form feed is not stored in the buffer or
+;			counted in ZZ.
+;	EOFLAG has been set to:
+;		-1 if further calls would be futile (i.e., EOF)
+;		 0 if further calls might obtain more data
+;	See error notes if error.
+;
+; Note:	this call is made for 'yanks' and 'appends'.
+;
+;	If the call is for 'yank' then:
+;		HL -> start of text buffer
+;		BC =  current size of text buffer
+;		      Note: the text buffer has been enlarged as much
+;				as possible without calling for the
+;				addition of more memory.
+;		DE =  (1/4) of the size of the enlarged text buffer
+;		      Note: DE is always at least 256.
+;
+;	If the call is for 'append' then:
+;		HL -> free text buffer area
+;		BC =  remaining space in the enlarged text buffer
+;		      Note: BC is always at least 256 for this call.
+;		DE =  (1/4) of the size of the enlarged text buffer
+;		      Note: DE is always at least 256.
+;		   =  BC for 'n:A' (i.e., append only 1 line)
+;
+;	The buffer is filled until:
+;
+;	 1) Form feed found.
+;	 2) Line feed found and (BC - (# chars stored)) < DE.
+;	 3) (BC - (# chars stored)) <= 128
+
+extrn	GETFLS
+; In:	A = 'B' for EB call
+;	  = 'I' for EI call
+;	  = 'N' for EN call
+;	  = 'R' for ER call
+;	  = 'W' for EW call
+;	The file specification string is in the filename buffer (starting
+;	at FILBUF) and is terminated with a byte of 0.
+;
+; Out:	If no error then carry bit is clear.
+;	If error is "that file doesn't exist" then
+;		1) carry bit is set
+;		2) code in DE is RAD50 for "FNF"
+;		3) optional null-terminated ASCII string pointer in HL
+;	See error notes for other errors.
+;
+; Note:	By convention an ER or EW call with a null length file specification
+;	string means that a switch back to the primary input or output file
+;	is desired. No actual I/O calls need be made; only a pointer switch.
+;
+;	The locations INPNTR and OUPNTR are used by TECO to determine whether
+;	the currently selected input or output file is open. If the value
+;	pointed to by INPNTR or OUPNTR has bit 0 clear, that input or output
+;	file is assumed not open. If the bit is set, then the input or output
+;	file is open. It is the job of GETFLS (and CLSFLS, INPSAV, etc.) to
+;	keep these variables meaningful.
+
+extrn	GEXIT
+; If:	NFLG >= 0 then "exit and go" call
+;
+; In:	The string argument to EG is passed in the filename
+;	buffer terminated with a byte of 0.
+;
+; Note:	This is the way TECO exits to the operating system to "go".
+;
+; If:	NFLG < 0 then "special function" call
+;
+; In:	N = -1 (preset for success)
+;	the string argument to EG is passed in the filename
+;	buffer terminated with a byte of 0.
+;
+; Out:	N = returned value
+;
+; Note:	This is the way TECO gets to the operating system for
+;	special non-standard functions.
+
+extrn	INPSAV
+; In:	C =  -1 => numeric argument specified (it is in N)
+;	  <> -1 => no numeric argument specified
+;
+; Note:	Switch to the secondary input file. This switch should only
+;	involve switching the INPNTR pointer.
+
+extrn	KILFIL
+; Note: Closes and kills the currently selected output file.
+;	KILFIL also undoes any EB renaming that might be pending
+;	on the currently selected output file.
+;
+;	If no error then carry bit is clear.
+;	See error notes if error.
+
+extrn	TECOLS,TECOLT
+
+extrn	LISTEN
+; In:	A =  0 means delimiters are: Escape, Delete, Ctrl/U, Ctrl/G,
+;	       and accent grave (but only if T1$GRV in ETYPE is set)
+;	A <> 0 means anything is a delimiter (single character mode)
+;
+; Out:	A = returned character
+;
+; Note:	It is the responsibility of LISTEN to append a line feed
+;	to a carriage return (if the system doesn't). It is also the
+;	responsibility of LISTEN to echo the typed characters (if
+;	the system doesn't) using the same logic as the TECOIO
+;	routine TYPE. LISTEN also implements T0$LC in ETYPE (allow
+;	lower case input) and T1$8BT in ETYPE (8-bit terminal).
+
+extrn	NOCTLO
+; Note:	NOCTLO cancels any Ctrl/O effect currently in progress.
+
+extrn	OUTSAV
+; In:	C =  -1 => numeric argument specified (it is in N)
+;	  <> -1 => no numeric argument specified
+;
+; Note:	Switch to the secondary output file. This switch should only
+;	involve switching the OUPNTR pointer.
+
+extrn	PRINT
+; In:	HL = pointer to string of characters to print
+;	BC = number of characters to print (0 <= BC <= 32767)
+;
+; Note:	PRINT does TECO standard character conversions (if system
+;	doesn't do it for you), but ignores both T0$BIN in ETYPE
+;	(binary output mode) and EUFLAG (case flagging). T1$TRU
+;	in ETYPE (truncate long lines) and T0$CCO in ETYPE (cancel
+;	Ctrl/O) both always apply.
+
+extrn	PRINTB
+; In:	HL = pointer to string of characters to print
+;	BC = number of characters to print (0 <= BC <= 32767)
+;
+; Note:	PRINTB does TECO most standard character conversions (if system
+;	doesn't do it for you), but always outputs null (ASCII octal 000)
+;	and bell (ASCII octal 007) as themselves. It checks for T0$BIN
+;	in ETYPE (binary mode output), but ignores EUFLAG (case flagging).
+;	T1$TRU in ETYPE (truncate long lines) applies if T0$BIN in ETYPE
+;	is off. T0$CCO in ETYPE (cancel Ctrl/O) always applies.
+
+extrn	PRINTF
+; In:	HL = pointer to string of characters to print
+;	BC = number of characters to print (0 <= BC <= 32767)
+;
+; Note:	PRINTF does TECO standard character conversions (if system
+;	doesn't do it for you) and checks, in this precedence order,
+;	T0$BIN in ETYPE (binary output mode) and EUFLAG (case flagging).
+;	T1$TRU in ETYPE (truncate long lines) applies if T0$BIN in ETYPE
+;	is off. T0$CCO in ETYPE (cancel Ctrl/O) always applies.
+
+extrn	PUTBUF
+; In:	HL = pointer to buffer start
+;	BC = number of characters to output
+;	A  = -1 means end buffer with form feed
+;	   =  0 means don't add form feed to buffer
+;
+; Out:	If no error then carry bit is clear.
+;	See error notes if error.
+
+extrn	SIZER
+; In:	HL = amount in bytes to expand the text & Q-reg area
+;
+; Out:	If area can be (and has been) expanded the amount desired, then
+;	exit with the carry clear and CURFRE updated. If the area cannot
+;	be expanded that amount, then exit with the carry set and CURFRE
+;	untouched.
+;
+extrn	SIZERB
+; Note:	This is the amount to call SIZER with when a GETBUF call does not
+;	return with the form feed flag set (i.e., the default amount to
+;	expand memory in bytes).
+
+extrn	STOPON
+; Note:	Whenever TECO detects Z flag set after a call to the TECOIO STOP?
+;	routine, it calls this subroutine. If no further action is needed,
+;	as is the case for Ctrl/C AST systems, the subroutine can simply
+;	exit. If more processing is needed, as is the case for non-AST
+;	Ctrl/C indication systems, the subroutine can either:
+;
+;	1) Simply return - this causes the ?XAB error to occur.
+;
+;	2) Return to the caller's caller (e.g., pop hl; ret) -
+;	   this causes the continued execution of TECO.
+
+extrn	SWITCH
+; Out:	HL = value of switch register
+
+extrn	TEXIT
+; Note:	This is the way TECO exits to the operating system.
+
+extrn	TIME
+; Out:	HL = time of day in system internal form
+
+extrn	TLISTN
+; Out:	A = returned character
+;
+; Note:	It is the responsibility of TLISTN to append a line feed to a
+;	carriage return (if the system doesn't). It is also the
+;	responsibility of TLISTN to echo the typed characters (if
+;	the system doesn't) using the same logic as the TECOIO routine
+;	TYPE provided T0$NCH in ETYPE is not on. TLISTN also implements
+;	T0$LC in ETYPE (allow lower case input), T0$CKE in ETYPE (return
+;	-1 if no input available), and T1$8BT in ETYPE (8-bit terminal).
+
+extrn	TYPE
+; In:	A = character to output to terminal
+;
+; Note:	TYPE does TECO standard character conversions (if system doesn't
+;	do it for you), but ignores both T0$BIN in ETYPE (binary output
+;	mode) and EUFLAG (case flagging). T1$TRU in ETYPE (truncate long
+;	lines) and T0$CCO in ETYPE (cancel Ctrl/O) both always apply.
+
+extrn	TYPEB
+; In:	A = character to output to terminal
+;
+; Note:	TYPEB does TECO most standard character conversions (if system
+;	doesn't do it for you), but always outputs null (ASCII octal 000)
+;	and bell (ASCII octal 007) as themselves. It checks for T0$BIN
+;	in ETYPE (binary mode output), but ignores EUFLAG (case flagging).
+;	T1$TRU in ETYPE (truncate long lines) applies if T0$BIN in ETYPE
+;	is off. T0$CCO in ETYPE (cancel Ctrl/O) always applies.
+
+extrn	TYPEF
+; In:	A = character to output to terminal
+;
+; Note:	TYPEF does TECO standard character conversions (if system
+;	doesn't do it for you) and checks, in this precedence order,
+;	T0$BIN in ETYPE (binary output mode) and EUFLAG (case flagging).
+;	T1$TRU in ETYPE (truncate long lines) applies if T0$BIN in ETYPE
+;	is off. T0$CCO in ETYPE (cancel Ctrl/O) always applies.
+
+extrn	SCREEN
+; If:	NFLG >= 0 then scope update call
+;
+; In:	HL = NWATCH for the default call
+;	   = argument value for the explicit call
+;
+; Out:	HL = what to put in NWATCH for later default calls
+;	     (if HL is < 0 then NWATCH is not changed)
+;
+; Note:	You can also keep scope busy at any stall time of course.
+;       The number of lines to watch is always available in NWATCH.
+;
+; If:	NFLG < 0 then scope parameter read/alter call
+;	if CFLG = -1 then scope parameter alter call, M is new value
+;
+; In:	HL = argument value (default to zero for no explicit argument)
+;
+; Out:	HL = parameter value to return
+
+extrn	XITNOW
+; Note:	If TECOIO conditioned the terminal non-normally for TECO,
+;	then this is the time to uncondition it. Should input and/or
+;	output be requested again by TECO (only happens in case of
+;	an I/O error), you must detect the fact that you unconditioned
+;	the terminal and re-condition it.
+
+; Error notes:
+;	On error exits set:
+;		CY flag on
+;		DE = RAD50 of error code
+;		HL = pointer to null-terminated ASCII text of error
+;		     (or 0 for no text)
+
+SUBTTL	Macros
+
+.SORT	MACRO	TABLE,ENTRY
+	call	SORT&ENTRY
+	dw	TABLE
+	ENDM
+
+.SKPSET	MACRO	CHR
+	call	SKPSET
+	dw	CHR
+	ENDM
+
+.TSTNXT	MACRO	CHR
+	ld	c,CHR
+	call	TSTNXT
+	ENDM
+
+.TABLE	MACRO	KIND,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z
+	IFNB	<A>
+$$$N	defl	0
+	IRP	ARG,<A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z>
+	IFNB	<ARG>
+$$$N	defl	$$$N+1
+	ENDIF
+	ENDM
+	ENDIF
+
+	IRP	CHR,<A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z>
+	IFNB	<CHR>
+$$$L	defl	0
+	IRPC	C,<CHR>
+$$$L	defl	$$$L+1
+	ENDM
+	IF	$$$L EQ 1
+	 db	'&CHR'
+	ELSE
+	 db	CHR
+	ENDIF
+	ENDIF
+	ENDM
+
+	IFNB	<A>
+	 db	$$$N
+	ENDIF
+.&KIND:
+	IRP	CHR,<A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z>
+	IFNB	<CHR>
+	 dw	KIND&CHR
+	ENDIF
+	ENDM
+	ENDM
+
+CMDCHR	MACRO	VAL
+SUBTTL	Command character VAL
+	.RADIX	16
+	IRP	NUM,<%VAL>
+$$&NUM:
+	dseg
+$$$D	defl	$
+	IF	(VAL) LE 140q
+	org	(VAL)*2+TECOCH
+	ELSE
+	org	((VAL)-32q)*2+TECOCH
+	ENDIF
+	 dw	$$&NUM
+	ENDM
+	IF	$ LT $$$D
+	org	$$$D
+	ENDIF
+	cseg
+	.RADIX	10
+	ENDM
+
+SUBTTL	Initialization, listening, dispatch, message sections
+
+; Initially do only normal LISTEN calls
+
+	cseg
+
+	extrn	ADDHLA,CLRMEM,CPDEHL,CPHLBC,CPBCHL,CPBCDE,STOP?
+	extrn	NEGHL,CPLHL,NEGBC,CPLBC
+
+; This initially loads the command dispatch table
+
+	dseg
+
+TECOCH:
+.XLIST
+	REPT	200q-32q	; whole 7-bit ASCII set less lower case alpha
+	dw	ILLERR		; dispatch to "Illegal command"
+	ENDM
+.LIST
+
+; Now back to the code section
+
+	cseg
+
+ILLERR:	ERROR	ILL,<"Illegal command">
+
+; Remove (and return) next command char
+
+REMCC:	ld	hl,(QPNTR)
+	ld	a,h
+	or	l		; anything left to remove?
+	ret	z		; nope, so exit Z=1 and CY=0
+	dec	hl
+	ld	(QPNTR),hl	; yep, remove last character
+	ld	hl,(QZ)		;  entered into command
+	dec	hl
+	ld	(QZ),hl
+CLEN:	ld	hl,(QZ)		; get pointer to end+1
+	ld	de,(QRSTOR)
+	add	hl,de		;  and make it absolute
+	ex	de,hl
+	ld	hl,(QPNTR)	; now get size of the command
+	ld	a,h
+	or	l
+	ld	a,(de)		; get the removed character
+	scf			;  set CY=1 to say something done
+	ret			;   and exit with Z=1 if no command
+
+CHKSTP:	call	STOP?		; someone trying to stop us?
+	ret	nc		; no, continue
+	call	STOPON		; yes, alert TECOIO about it
+	ERROR	XAB,<"Execution aborted">
+
+CMDCHR	<'?'>			; "?" is the Trace flip/flop
+	ld	hl,TFLG
+	ld	a,(hl)
+	cpl			; so flip the flop
+	ld	(hl),a
+	ret			; and exit
+
+SUBTTL	Scan
+
+.CSMDQ:	ld	hl,(CNDN)
+	inc	hl		; into one more conditional level
+	ld	(CNDN),hl
+	jr	.CSMX		;  and then skip one character
+
+cs6:	pop	hl
+	push	hl
+	ld	de,int1
+	call	CPDEHL		; end of command; main call?
+	jr	nz,cs7		; nope, so must be an error
+	ld	hl,(MPDL)
+	ld	de,(PDL)
+	call	CPDEHL		; yes, in macro?
+	jr	nz,cs7		; no (or unterminated macro)
+	ld	hl,SCANP
+	ld	bc,9		; ITRST,LCLSIZ,QCMND,MPDL,SCANP
+	call	.POP		; yes, restore all items
+	call	POPLCL		; go pop local Q-regs if needed
+	ld	a,(QCMND)	; get command Q-reg number
+	call	SETCMD		;  and (re)set command
+.CSMX:				; just skip next character
+SCAN:	ld	de,(SCANP)	; get current command pointer
+	ld	hl,(QLENGT)
+	call	CPDEHL		; end of this command?
+	jr	nc,cs6		; yes, check for a macro
+	push	de
+	ld	hl,(QBASE)
+	add	hl,de		; no, add base of command Q-reg
+	ld	de,(QRSTOR)
+	add	hl,de		;  and make absolute pointer
+	ld	a,(hl)		; get next character
+	pop	hl
+	inc	hl
+	ld	(SCANP),hl	; then bump pointer one ahead
+TRACE:	ld	c,a
+	call	CHKSTP		; see if TECOIO wants to stop us now
+	ld	a,(TFLG)
+	or	a		; tracing?
+	ld	a,c
+	ret	z		; nope
+	jp	TYPE		; yes, so announce character
+
+cs7:	pop	hl		; purge the return address
+	ld	hl,(MPDL)
+	ld	a,h
+	or	l		; within macro?
+	jp	z,t1		; no, back to main edit level
+	ERROR	UTM,<"Unterminated macro">
+
+CMDCHR	<'C'-100q>		; "Ctrl/C" is exit from Macro/TECO
+	.TSTNXT	'C'-100q	; two ^C's in a row?
+	jr	c,cs8		; yes, always exit from TECO
+	ld	a,(QCMND)
+	cp	CMDQRG		; are we within a macro now?
+	jp	nz,TECO		; yes, just abort TECO execution
+cs8:	jp	TEXIT		; no, top level, so exit right now
+
+SUBTTL	Command input - star
+
+.CMDST:	ld	c,0		; guarantee no compares (see PRT1)
+	ld	hl,(QPNTR)
+	ld	e,a
+	ld	a,h
+	or	l		; was this the 1st thing typed?
+	ld	a,e
+	jr	nz,cs11		; nope, check for preceeding BELL
+	ld	a,1
+	call	LISTEN		; yep, so get next as Q-reg name
+	cp	'.'		; local Q-register name prefix?
+	jr	nz,cs9		; nope, global Q-reg specified (reg C=0)
+	ld	a,1
+	call	LISTEN		; yep, so get next as local Q-reg name
+	ld	c,LCLQRG-1	; flag as local Q-reg with the offset
+cs9:	call	QREF1		; validate name and sum it
+	ld	de,(QLCMD)	; get last command's size
+	ld	hl,(QZ)
+	add	hl,de		; increase Q-reg area size by that
+	ld	(QZ),hl
+	ex	de,hl
+	ld	(QPNTR),hl	;  and place it in command Q-reg
+	call	QADJ		; now adjust selected reg to that size
+	ld	c,(hl)		; get size of data to move
+	inc	hl
+	ld	b,(hl)
+	push	bc		; save it
+	push	de		; save offset to selected Q-reg
+	ld	a,CMDQRG	; now set to sum the
+	call	QSUMX		;  command Q-reg
+	ld	bc,(QRSTOR)
+	pop	hl
+	add	hl,bc		; abs pointer to selected Q-reg (dst)
+	ex	de,hl
+	add	hl,bc		; abs pointer to command Q-reg (src)
+	pop	bc		; get size of data to move
+	ld	a,b
+	or	c		; anything to move?
+	jr	z,cs10		; no, restart us
+	ldir			; else move command Q-reg to selected Q-reg
+cs10:	jp	TECOCR		; and restart us
+
+SUBTTL	Command input - space
+
+.CMDSP:	ld	c,LF		; compare character is line feed (see PRT1)
+cs11:	ld	e,a
+	ld	a,(TEMP)
+	cp	BEL		; preceeded by a Bell?
+	ld	a,e
+	jp	nz,t6		; no, so normal
+	call	CRLFNO		; yes, return the carriage
+	call	REMCC		; remove 1st Bell and get pointer, count
+	jp	z,tprm		; nothing, so re-prompt
+	call	PRT1		; re-print the command line(s)
+	jp	t3		;  and continue
+
+SUBTTL	Command input - bell
+
+.CMDBL:	ld	hl,100000q
+	ld	(ERRPOS),hl	; flag this as a Bell
+	ld	hl,TEMP
+	cp	(hl)		; 2nd bell?
+	jp	nz,t7		; nope, so normal
+	call	REMCC		; remove 1st bell and get count
+	ld	(QLCMD),hl	; now save count as last command count
+ if 1
+	rst	38h		;	(debug: break on 2nd bell)
+ endif
+	jr	TECOCR		;  and restart us
+
+SUBTTL	Command input - question mark
+
+ERR4EH:	call	CRLFNO		; no Ctrl/O and restore carriage
+.CMDQU:	ld	e,a
+	ld	bc,(ERRPOS)	; get error position
+	ld	a,b
+	or	a
+	ld	a,e		; TODO: write better!
+	jp	m,t6
+	ld	a,b
+	or	c
+	ld	a,e
+	jp	z,t6		; if none, then normal character
+	ld	hl,(QBASE)	; get base of last command
+	ld	de,(QRSTOR)
+	add	hl,de		; now make pointer absolute
+	call	PRINT		;  and print the erring line
+	ld	a,'?'		; end line with
+	call	TYPE		;  a "?"
+	; fall thru		;   and restart us
+
+SUBTTL	Main entry/re-entry point
+
+TECOCR:	call	CRLFNO		; no Ctrl/O and restore carriage
+TECO:	ld	sp,(TECOSP)	; set up our stack
+	ld	hl,TECOPD	; now set up the push-down list
+	ld	(PDL),hl
+t1:	ld	hl,0
+	add	hl,sp
+	ld	de,(TECOSP)
+	call	CPDEHL		; is SP stack OK?
+	jp	nz,ecmd		; nope
+	ld	hl,(PDL)
+	ld	de,TECOPD
+	call	CPDEHL		; was last command unterminated?
+	jp	nz,ecmd		; yep, go give error
+	call	CLNLCL		; clean up all local saves
+	ld	a,CMDQRG	; indicate the command Q-reg
+	call	QREF0		; reference it
+	ld	hl,0
+	call	QADJ		; and adjust to 0 size
+	call	NOCTLO		; no Ctrl/O please
+	call	STOP?		; clear any pending ^C flag
+	ld	a,(INDIR)
+	or	a		; processing indirect commands?
+	jr	nz,t2		; yes, so no announcements
+	ld	hl,ETYPE
+	res	T0$XIT,(hl)	; no, say prompt level reached
+	ld	hl,EDIT
+	bit	D0$WCH,(hl)	; do automatic "W" command?
+	call	z,cw1		; yep, so go do it
+	ld	hl,(EVFLAG)	; get the Edit Verify flag
+	ld	a,h
+	or	a
+	jp	m,tprm		; <=0, none or disabled, no verify
+	or	l
+	jr	z,tprm
+	call	.SCH.V		; else verify around current .
+tprm:	ld	a,'*'		; set up to announce us
+	call	TYPE		;  and do it
+t2:	ld	a,(QCMND)	; save (possible erring) command Q-reg
+	push	af
+	ld	hl,RWSTART
+	ld	bc,CLRSIZ
+	call	CLRMEM		; clear our variables
+ if 0
+	ld	a,1
+	ld	(TFLG),a
+ endif
+	pop	af
+	ld	(QCMND),a	; restore command Q-reg number
+	call	IREST		; restore quote to default (Escape)
+t3:	ld	hl,0
+	ld	(TEMP),hl	; avoid double character indications
+t4:	ld	hl,(ERRPOS)	; select input mode
+	ld	a,h
+	or	l
+	ld	c,a
+	ld	hl,(QPNTR)
+	ld	a,h
+	or	l		; is this the first input request?
+	jr	nz,t5		; no
+	ld	c,1		; yes, first is always single
+t5:	ld	a,c
+	call	TECOLS		; now get a character
+	cp	ESC		; Escape?
+	jp	z,.CMESC	; yep, check for command termination
+	ld	c,a
+	ld	a,(INDIR)	; nope, from an indirect command file?
+	or	a
+	ld	a,c
+	jr	nz,t6		; indirect active, no specials
+	.SORT	..CMD		; else sort out special characters
+
+t6:	ld	hl,0
+	ld	(ERRPOS),hl	; no error position if storing
+t7:	ld	hl,0
+	ld	(QLCMD),hl	; no last command if storing anything
+	ld	hl,t4
+	push	hl		; set the return address
+	ld	(TEMP),a	; save character about to be stored
+t8:	ld	e,a
+	ld	hl,(QZ)		; get our current size
+	ld	bc,(QMAX)
+	call	CPHLBC		; can we do this?
+	jr	nc,emem		; no, go give error
+	inc	hl		; indicate 1 more in command
+	ld	(QZ),hl		;  Q-register
+	dec	hl
+	ld	bc,(QPNTR)
+	inc	bc
+	ld	(QPNTR),bc
+	ld	bc,(QRSTOR)
+	push	hl
+	add	hl,bc		; get position to store in
+	ld	(hl),e		;  and store character
+	pop	hl		; back to relative again
+	ld	bc,100
+	add	hl,bc		; fudge by 100 more characters
+	call	SIZEQR		; get room for those characters
+	ret	c		; all is still OK
+	ld	a,BEL		; if not, then ring the bell
+	jp	TYPEB		;  for a warning and continue
+
+ecmd:	ERROR	UTC,<"Unterminated command">
+
+emem:	ERROR	MEM,<"Memory overflow">	
+
+SUBTTL	Command input - Delete
+
+.CMDEL:	call	REMCC		; remove a character
+	jp	nc,TECOCR	; none to remove, restart us
+	call	DELCHR		; one removed, so say so
+	jp	t3		;  and continue
+
+SUBTTL	Command input - Control/U
+
+.CMDCU:	call	REMCC		; remove a character
+	jr	nc,cu1		; none to remove, quit
+	cp	LF		; one, was is line feed?
+	jr	nz,.CMDCU	; not line feed, keep removing
+	call	t8		; line feed, so restore it
+cu1:	call	DELLIN		; say 1 line was deleted
+	ld	hl,t3
+	push	hl		; set continuation return address
+PRTLIN:	call	CLEN		; find line's start/length
+	ld	c,LF		; compare character is line feed
+PRT1:	ld	a,h
+	or	l
+	jr	z,prt3		; only one line was in command
+	dec	hl		; one less in count now
+	dec	de
+	ld	a,(de)
+	cp	c		; backed up enough?
+	jr	nz,PRT1		; no, keep going
+	inc	de		; yes, so correct pointer
+	inc	hl		;  and count
+prt2:	call	NEGHL		; negate count
+	ld	bc,(QPNTR)
+	add	hl,bc		; form the positive print count
+	ld	c,l
+	ld	b,h
+	ex	de,hl
+	jp	PRINT		; print the line and exit
+
+prt3:	ld	a,'*'		; (re-)type
+	call	TYPE		;  the asterisk
+	jr	prt2		; now go print the line
+
+SUBTTL	Command input - accent grave
+
+.CMDGV:	ld	hl,ETYPE+1
+	bit	T1$GRV,(hl)	; convert accent grave into Escape?
+	jp	z,t6		; nope
+	ld	a,ESC		; yep, so do so
+
+SUBTTL	Command input - Escape
+
+.CMESC:	ld	hl,TEMP
+	cp	(hl)		; 2nd Escape?
+	jp	nz,t6		; nope, so normal character
+	call	t8		; yes, so store the final escape
+	ld	hl,(QPNTR)
+	ld	(QLCMD),hl	; and save command as last
+	ld	a,(INDIR)
+	or	a		; processing indirect commands?
+	call	z,CRLFNO	; no, so restore the carriage
+	ld	a,CMDQRG	; set up to reference
+	call	SETCMD		;  the command register
+
+SUBTTL	Interpreter
+
+INTERP:	call	SCAN		; scan the command
+int1:	call	UPPERC		;  and force upper case
+int2:	or	a		; check the character sign
+	jp	m,eill		; it's an 8-bit character...
+	ld	c,a		; copy the character
+	cp	'a'		; special lower case character?
+	jr	c,int3		; nope
+	sub	32q		; yep, so correct character
+int3:	add	a,a		; double character for word index
+	ld	hl,(TECOJP)
+	call	ADDHLA		; index into table
+	ld	a,(hl)		; now get the dispatch address
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ld	a,c
+	call	jphl		; and go off to that command...
+CMDDNE:	ld	a,(NFLG)
+	or	a		; number?
+	jp	m,INTERP	; yes, so just continue
+	ld	hl,0
+	ld	(N),hl		; no, so clear the argument
+	xor	a
+	ld	(NFLG),a	; and reset number flag
+	jr	INTERP		; then continue
+
+eill:	ERROR	ILL,<"Illegal command">
+
+CMDCHR	<'^'>			; "^" means next is control character
+	call	SCNCTL		; get next as control character
+	jr	int2		;  and continue with it
+
+SUBTTL	Command input - Line Feed
+
+.CMDLF:	;ld	a,LF		; code is line feed
+
+SUBTTL	Command input - Backspace
+
+.CMDBS:	;ld	a,BS		; code is backspace
+	ld	c,a		; save the code
+	ld	hl,(QPNTR)
+	ld	a,h
+	or	l		; was this the 1st thing typed?
+	ld	a,c
+	jp	nz,t6		; nope, so normal
+	ld	hl,TECO
+	push	hl		; yep, final exit will restart us...
+	ld	a,CR		; ensure that the carriage
+	call	TYPE		;  is at the left margin
+	ld	a,c
+	sub	9		; form the movement amount (+1 -OR- -1)
+	ld	c,a
+	jp	p,cb1		; doing "1L", it was line feed, all set
+	ld	a,LF		; doing "-1L", it was backspace
+	call	TYPE		; output that needed line feed
+cb1:	ld	hl,(P)
+	push	hl		; save the original text buffer pointer
+	ld	l,c		; put the desired movement amount here
+	ld	a,l
+	rla
+	sbc	a,a
+	ld	h,a
+	call	.VVV.V		; and go move the text buffer pointer
+	ld	de,(EVFLAG)
+	ld	a,d
+	or	e		; does an Edit Verify flag exist?
+	pop	de		; restore the original .
+	jr	nz,cb3		; one exists, we won't try to print
+	call	CPDEHL		; did we move the pointer at all?
+	jr	nz,cb2		; yes, always go type something
+	ld	a,h
+	or	l		; no, are we the buffer's beginning?
+	jr	nz,cb3		; we're at the end, do nothing
+	call	cb3		; we're at the start, up twice & type
+cb2:	ld	hl,.SCH.T	; do equivalent of "T" before exit
+	push	hl
+cb3:	ld	hl,ETYPE
+	bit	T0$CRT,(hl)	; scope type terminal?
+	ret	z		; nope
+	ld	a,LF		; yep, set "deleted" char to line feed
+	call	DELCHR		;  and go do a cursor up
+	jp	DELLIN		;   then erase the line
+
+SUBTTL	Command input - control/W
+
+.CMDCW:	ld	c,a
+	ld	hl,(QPNTR)
+	ld	a,h
+	or	l		; was this the 1st thing typed?
+	ld	a,c
+	jp	nz,t6		; nope, so normal
+	ld	hl,(ETYPE)
+	bit	T0$CRT,l	; are both "W" command support
+	jp	z,t6
+	bit	T1$IAS,h	; and scope terminal true?
+	jp	z,t6		; nope, so normal
+	xor	a
+	ld	(CFLG),a	; say this is a ":W" command
+	dec	a
+	ld	(NFLG),a	;  that is reading a parameter
+	ld	hl,7		; we want the scrolling size (+7)
+	call	SCREEN		; go get the current scrolling size
+	xor	a
+	ld	(NFLG),a	; clear the number flag
+	ld	a,h
+	or	l		; was there a scrolling size?
+	ld	a,'W'-100q	;  restore character as "^W"
+	jp	z,t6		; nope
+	call	DELCHR		; go delete the "^W"
+	ld	hl,-(1000-1)	; say forget all possible screen lines
+	call	cw2		;  and go do that
+	ld	hl,t3
+	push	hl		; set continuation return address
+cw1:	ld	hl,(NWATCH)	; get amount to scope watch
+cw2:	xor	a
+	ld	(NFLG),a	; say not the parameter read/alter call
+	jp	SCREEN		;  and refresh the screen, exit
+
+CMDCHR	<'L'>			; "L" is the Line mover
+.VVV.N:	call	GETN		; get the number of lines
+.VVV.V:	ld	c,l
+	ld	b,h
+	ld	de,(TXSTOR)	; get text pointer bias
+	ld	hl,(P)		; get the current .
+	add	hl,de		;  and make that absolute
+	ld	a,b
+	or	a		; which direction
+	jp	m,vvv3		; <=0 is backwards
+	or	c
+	jr	z,vvv3
+	push	hl
+	ld	hl,(ZZ)
+	add	hl,de		; >0 is forwards; so get end of text
+	ex	de,hl
+	pop	hl
+vvv1:	ex	de,hl
+	call	CPDEHL		; past end of text yet?
+	ex	de,hl
+	jr	nc,vvv2		; yes, so stop the move
+	ld	a,(hl)
+	inc	hl
+	cp	FF+1		; nope, is this a form feed?
+	jr	nc,vvv1		; no, higher, keep moving
+	cp	LF		; yes, or lower, so check it
+	jr	c,vvv1		; continue on lower than line feed
+	dec	bc		; got one, more to go?
+	ld	a,b
+	or	c
+	jr	nz,vvv1		; keep going
+vvv2:	ld	de,(TXSTOR)
+	or	a
+	sbc	hl,de		; get the new .
+	ld	(P),hl		;  and store it
+	ret			; exit
+
+vvv3:	call	CPDEHL		; too low?
+	jr	nc,vvv2		; yes, so quit
+	dec	hl
+	ld	a,(hl)
+	cp	FF+1		; no, is this a form feed?
+	jr	nc,vvv3		; nope, higher, keep going
+	cp	LF		; yep, or lower, so check it
+	jr	c,vvv3		; continue on lower than line feed
+	inc	bc		; get one, more?
+	ld	a,b
+	or	a
+	jp	m,vvv3
+	or	c
+	jr	z,vvv3		; still are more to go
+	inc	hl		; done, correct .
+	jr	vvv2		;  and go set new .
+
+CMDCHR	<LAB>			; "<" starts an iteration
+.CSMI:	ld	hl,ITRST
+	ld	bc,4		; ITRST, ITRCNT
+	call	.PUSH		; save iteration start and count
+	ld	hl,(SCANP)
+	ld	(ITRST),hl	; set iteration start point
+	ld	hl,0
+	ld	(ITRCNT),hl	; guess at "infinite" iteration
+	ld	hl,NFLG
+	inc	(hl)		; was there a number?
+	jr	nz,cmrab1	; no, so it is "infinite"
+	ld	hl,(N)
+	ld	(ITRCNT),hl	; yes, use that value then
+	ld	a,h
+	or	a
+	jp	m,.SCH.I	; unless <=0, which is a nop
+	or	l
+	jp	z,.SCH.I
+	jr	cmrab1		; exit restoring quote
+
+.FFFRAB:ld	c,1		; "F>" flows to iteration's end
+	jr	cmrab0
+CMDCHR	<RAB>			; ">" ends an iteration
+	ld	c,0
+cmrab0:	ld	hl,(ITRST)	; are we in an iteration?
+	ld	a,h
+	or	l
+	jr	z,cmrab4	; nope, no place to restart...
+	ld	hl,(ITRCNT)
+	ld	a,h		; "infinite" iteration?
+	or	l
+	jr	z,.FFFLAB	; yes, make it really infinite
+	dec	hl
+	ld	(ITRCNT),hl	; go around again?
+	ld	a,h
+	or	l
+	jr	z,cmrab2	; no, so go end us
+.FFFLAB:ld	hl,(ITRST)
+	ld	(SCANP),hl	; "F<" flows to iteration's start
+cmrab1:	xor	a
+	ld	(CFLG),a	; use up any pending comma
+	ld	(OFLG),a	;  and any pending operator
+	ld	(CLNF),a	;   and any pending colon
+	ld	(NFLG),a	;    and use up any number
+	jp	IREST		;     then exit restoring normal quote
+
+cmrab2:	ld	a,c
+	or	a		; "F>" or real ">"?
+	jr	z,.CSMO		; real ">", so end us
+	jr	.SCH.I		; "F>", go find end, then end us
+
+CMDCHR	<ESC>			; "ESC" simply eats everything
+	.TSTNXT	ESC		; two ESC's in a row?
+	jr	nc,cmrab1	; nope, just eat up and continue
+cmesc1:	ld	hl,(QLENGT)	; set to end this macro/command
+	ld	(SCANP),hl
+	ret			;  and simply exit...             
+
+cmrab4:	ld	a,c
+	or	a		; "F>" or real ">"?
+	jr	nz,cmesc1	; "F>", just go end this macro/command
+	ERROR	BNI,<RAB," not in iteration">
+
+CMDCHR	<';'>			; ";" is special iteration end
+	ld	hl,(ITRST)
+	ld	a,h
+	or	l		; are we in iteration?
+	jr	z,esni		; no, error
+	ld	hl,NFLG
+	inc	(hl)		; argument?
+	jr	nz,enas		; give error if none
+	ld	hl,CLNF
+	inc	(hl)		; colon modified?
+	jr	nz,cmsc1	; nope
+	ld	hl,(N)
+	call	CPLHL		; yep, reverse sense of test
+	ld	(N),hl
+cmsc1:	ld	hl,(N)
+	ld	a,h
+	or	a		; successful?
+	jp	m,cmrab1	; yes, so just continue
+.SCH.I:	ld	hl,(ITRST)
+	push	hl		; save iteration start point
+cmsc2:	.SKPSET	'>'		; go to matching >
+	pop	de
+	push	de
+	ld	hl,cmsc2
+	push	hl		; guess at re-calling skpset
+	ld	hl,(ITRST)
+	ld	b,a
+	call	CPDEHL		; match this start point?
+	ld	a,b
+	jr	nz,.CSMO	; no, pop and continue
+	pop	hl		; yes, pop start
+	pop	hl		;  and address
+	call	TRACE		;   but trace the > if tracing
+.CSMO:	ld	hl,ITRST
+	ld	bc,4		; ITRCNT,ITRST
+	call	.POP		; pop the count and start
+	jr	cmrab1		; go reset quote character
+
+esni:	ERROR	SNI,<"!; not in iteration">
+
+enas:	ERROR	NAS,<"No arg before !;">
+
+CMDCHR	<'='>			; "=" is the number printer
+	ld	hl,NFLG
+	inc	(hl)		; any number?
+	jr	nz,enae		; an error if not
+	ld	a,(NMRBAS)
+	push	af		; save current radix
+	ld	a,10
+	ld	(NMRBAS),a	; set radix = decimal initially
+	.TSTNXT	'='		; is it really "=="?
+	jr	nc,cmeq1	; nope
+	ld	a,8
+	ld	(NMRBAS),a	; if so, set radix = octal
+	.TSTNXT	'='		; is it really "==="??
+	jr	nc,cmeq1	; nope
+	ld	a,16
+	ld	(NMRBAS),a	; yep, set radix = hexidecimal
+cmeq1:	ld	ix,TYPEB	; output to terminal
+	call	ZEROD		; this does the real work
+	pop	af
+	ld	(NMRBAS),a	; restore the previous radix
+	ld	hl,CLNF
+	inc	(hl)		; is the = colon modified?
+	ret	z		; yes, so no CR/LF
+	xor	a
+	ld	(CLNF),a	; no, clear the colon flag
+	ld	a,CR		; set a return
+	call	TYPEB		;  and type it
+	ld	a,LF		; now set line feed
+	jp	TYPEB		;  and type it then exit
+
+CMDCHR	<FF>			; FF types out a form feed
+	ld	a,FF		; set a form feed
+	jp	TYPEB		;  and type it then exit
+
+enae:	ERROR	NAE,<"No arg before =">
+
+CMDCHR	<'!'>			; "!" is the comment delimiter
+CMDCHR	<'A'-100q>		; "Ctrl/A" is the text printer
+	push	af		; save determination
+	ld	hl,NFLG
+	ld	(hl),0		; use up any number
+	ld	(QUOTE),a	; end character is same as starting
+	call	QSKIP		; skip string and restore quote
+	ld	c,l		; move string size to correct place
+	ld	b,h
+	ld	hl,(QBASE)
+	add	hl,de		; make the start pointer
+	ld	de,(QRSTOR)
+	add	hl,de		;  fully absolute
+	pop	af
+	cp	'!'		; skip print if really a comment
+	call	nz,PRINTB	;  else print the string
+	ret			; now exit
+
+CMDCHR	<'\'>			; "\" is number inserter/getter
+	ld	hl,0
+	ld	(LSCHSZ),hl	; pre-clear insert/get size
+	ld	hl,NFLG
+	inc	(hl)		; was there an argument?
+	ld	ix,.BSL.I
+	jp	z,ZEROD		; yes, insert number into text and exit
+
+	ld	hl,0		; no, so get a number from text
+	call	NCOM		; set up number processor
+	call	GETXTP		; get char from text
+	ret	nc		; nothing there
+	cp	'+'		; plus sign?
+	jr	z,cmni1		; yes, ignore it
+	cp	'-'		; minus sign?
+	jr	nz,cmni2	; nope
+	ld	hl,OP$SUB
+	ld	(NOPR),hl	; yes, set minus operator
+cmni1:	call	.BSL.P		; bump . and count it
+cmni2:	call	GETXTP		; get character from text
+	ret	nc		; exit if no more
+	ld	c,a
+	ld	a,(NMRBAS)	; radix?
+	cp	16
+	ld	a,c
+	jr	c,cmni3		; decimal or octal
+	call	UPPERC		; hexidecimal, make upper case
+	cp	'A'		; within hexidecimal range?
+	jr	c,cmni3		; never
+	cp	'F'+1		; might be...
+	jr	nc,cmni4	; it is, use it
+cmni3:	call	NUMER		; check for numeric
+	ret	nc		; not a number
+	ld	c,a
+	ld	a,(NMRBAS)	; what is the radix?
+	cp	8
+	ld	a,c
+	jr	nz,cmni4	; it is decimal or hexidecimal
+	cp	'8'		; it is octal, valid digit?
+	ret	nc		; not an octal digit
+cmni4:	call	.BSL.N		; number, so use it
+	jr	cmni1		;  and continue
+
+CMDCHR	<'"'>			; '"' is the conditional
+	ld	hl,NFLG
+	inc	(hl)		; any argument?
+	jr	nz,enaq		; there had better be
+	.SORT	..CND,C		;  and special sort
+	ERROR	IQC,<'Illegal " character'>
+
+enaq:	ERROR	NAQ,<'No arg before "'>
+
+.CNDV:	ld	hl,ALPHAL	; "V" is lower case A-Z
+	jr	cnd1
+
+.CNDW:	ld	hl,ALPHAU	; "W" is upper case A-Z
+	jr	cnd1
+
+.CNDC:	ld	hl,SYMCHR	; "C" is symbol characters
+	jr	cnd1
+
+.CNDD:	ld	hl,NUMER	; "D" is 0-9
+	jr	cnd1
+
+.CNDA:	ld	hl,ALPHA	; "A" is A-Z
+	jr	cnd1
+
+.CNDR:	ld	hl,ALPHAN	; "R" is A-Z,0-9
+cnd1:	ld	a,c		; set up test character
+	call	jphl		;  and go check it
+	jr	c,cnd5		; carry set is success
+	jr	cnd2		; else failure
+
+.CNDN:	ld	a,b
+	or	c		; clears CY
+	jr	nz,cnd5		; "N" is OK if <>
+	jr	cnd2		; else not OK
+
+.CNDRAB:			; ">" is OK if >
+.CNDG:	ld	d,b
+	call	NEGBC		; "G" is OK if >
+	ld	a,b
+	xor	d
+	rla
+	jr	nc,cnd2		; trap -32768 case
+.CNDS:				; "S" is successful (-1)
+.CNDT:				; "T" is true (-1)
+.CNDLAB:			; "<" is OK if <
+.CNDL:	ld	a,b
+	or	a		; clears CY
+	jp	m,cnd5		; "L" is OK if <
+	jr	cnd2		; else not OK
+
+.CNDF:				; "F" is false (0)
+.CNDU:				; "U" is unsuccessful (0)
+.CNDEQUAL:			; "=" is OK if =
+.CNDE:	ld	a,b
+	or	c		; clears CY
+	jr	z,cnd5		; "E" is OK if =
+
+cnd2:	ld	c,0		; match ' or vbar (ignore nothing)
+cnd3:	ld	hl,0
+	ld	(CNDN),hl	; into 1 level of conditional skip
+cnd4:	push	bc
+	.SKPSET	<VBR*400q+"'">	; skip to a ' or vertical bar
+	pop	bc
+	cp	c		; should we ignore this hit?
+	jr	z,cnd6		; yes
+	ld	b,a
+	ld	hl,(CNDN)
+	ld	a,h
+	or	l		; are we back to the original level?
+	ld	a,b
+	jr	nz,cnd6		; not yet...
+	call	TRACE		; trace final ' or vbar if tracing
+CMDCHR	<"'">			; "'" is end of a conditional
+cnd5:	xor	a
+	ld	(NFLG),a	; use up any number
+	jp	IREST		; restore quote and exit
+
+cnd6:	cp	VBR		; was it a vbar we saw?
+	jr	z,cnd4		; saw vbar, don't change the level
+	ld	hl,(CNDN)
+	dec	hl		; saw "'", change level by one
+	ld	(CNDN),hl
+	ld	a,h
+	or	a
+	jp	p,cnd4		; continue skipping if level OK
+	jr	cnd3		; whoops, underflow, go reset level
+
+.FFFAPS:			; "F'" is flow to conditional's end
+CMDCHR	<VBR>			; "|" is skip to next '
+	ld	c,VBR		; match only ' (ignore vbar)
+	jr	cnd3		;  and go skip some...
+
+.FFFVBR:ld	c,"'"		; "F|" is flow to else
+	jr	cnd3		; go match only VBAR (ignore ')
+
+CMDCHR	<'U'-100q>		; "Ctrl/U" is Q-reg text insert
+	call	cmx4		; reference the Q-reg and get bias
+	push	de
+	call	QSKIP		; now skip the quoted string
+	ex	de,hl		; save size in DE
+	jr	nz,cmu1		; insert string exists
+	ld	hl,NFLG
+	inc	(hl)		; no string, is there an argument?
+	jr	nz,cmu2		; no argument either, do a null insert
+	inc	de		; argument exists, set size=1
+	ld	hl,cmx2
+	ex	(sp),hl		; set return address
+	push	hl		;  and re-stack the append size
+cmu1:	ld	hl,NFLG
+	inc	(hl)		; argument with non-null string?
+	jr	z,eiia1		; yes, that's an error
+cmu2:	pop	hl
+	push	hl
+	add	hl,de		; update size as needed
+	call	QADJ		; adjust Q-reg to its new size
+	ex	(sp),hl
+	push	hl
+	xor	a
+	ld	(NFLG),a	; use up any number
+	ld	hl,(OSCANP)	; get insert string start
+	ld	bc,(QBASE)
+	add	hl,bc		;  and add in offset
+	ld	bc,(QRSTOR)
+	add	hl,bc		; now make it absolute
+	jr	cmx1		;  and go insert it in Q-reg
+
+CMDCHR	<'X'>			; "X" is Q-reg text insert
+	call	cmx4		; reference the Q-reg
+	push	de
+	call	NLINES		; get number of characters
+	pop	de
+	push	de
+	add	hl,de		; update size as needed
+	call	QADJ		; adjust Q-reg to its new size
+	ex	(sp),hl
+	push	hl
+	ld	hl,(M)		; get start of text
+	ld	bc,(TXSTOR)
+	add	hl,bc		;  and make it absolute
+cmx1:	ex	de,hl
+	pop	bc
+	push	bc
+	add	hl,bc		; bias the pointer as needed
+	ld	bc,(QRSTOR)
+	add	hl,bc		; make pointer to Q-reg absolute
+	ex	de,hl
+	pop	bc
+	ex	(sp),hl
+	ld	a,(hl)		; now get size of Q-reg
+	inc	hl
+	ld	h,(hl)
+	ld	l,a	
+	or	a
+	sbc	hl,bc		;  less the bias size
+	ld	c,l
+	ld	b,h
+	pop	hl
+	ld	a,b
+	or	c		; anything to move?
+	ret	z		; no, exit
+	ldir			; yes, move the block
+	ret			; and exit
+
+cmx2:	ld	a,(N)		; use n as single-character value
+	dec	de
+	ld	(de),a		; put argument value there instead
+	ret			; exit
+
+cmx4:	call	QREF		; really reference the Q-reg
+	ld	e,(hl)		; save its current size
+	inc	hl
+	ld	d,(hl)
+	ld	hl,CLNF
+	ld	a,(hl)		; get the colon flag
+	ld	(hl),0		; and turn it off
+	or	a		; append to Q-reg?
+	ret	m		; yes, leave the old size as bias
+	ld	de,0		; no, so no bias
+	ret			; exit
+
+eiia1:	ERROR	IIA,<"Illegal insert arg">
+
+CMDCHR	<'F'>			; "F" is prefix for special searches
+	.SORT	..FFF,S		;  and sort on it
+	ERROR	IFC,<"Illegal F character">
+
+.FFFC:	ld	a,-1		; "FC" is bounded Search & Replace
+	ld	(REPFLG),a
+.FFFB:	call	SEARCB		; "FB" is bounded Search, go Search
+	jr	cms1		;  then go finish up
+
+.FFFS:	ld	a,-1		; "FS" is Search & Replace, set flag
+	ld	(REPFLG),a
+CMDCHR	<'S'>			; "S" is Search
+	call	SEARCH		; search for the string
+cms1:	ld	a,(REPFLG)
+	or	a		; replacement?
+	jr	z,cms3		; nope
+	push	hl		; yes, so save success/failure flag
+	call	QSKP		;  and skip the 2nd string
+	pop	hl		; restore success/failure flag
+ if 0
+	ld	a,h
+	or	l
+ else
+	ld	a,l
+	or	a
+ endif
+	jr	z,cms2		; no replacement if failure
+	ld	hl,(PST)	; get start of found string
+	ld	de,(P)
+	ld	(P),hl		; update .
+	or	a
+	sbc	hl,de		; get string's -length
+	call	.SCH.R		; do replacement
+	ld	hl,-1		; restore success flag
+cms2:	xor	a
+	ld	(REPFLG),a	; clear replace flag
+cms3:	push	hl
+	call	IREST		; restore escape as quote
+	pop	hl
+ if 1
+	ld	a,l
+	rla
+	sbc	a,a
+	ld	h,a
+ endif
+	call	NCOM		; init the number processor
+	ld	hl,CLNF
+	ld	a,(hl)
+	or	a		; was there a ":" there?
+	jp	m,cms9		; yes, so just return flag
+	ld	(hl),0		; else set flag to false
+	ld	hl,(ITRST)
+	ld	a,h
+	or	l		; in an iteration?
+	jr	z,cms5		; nope
+	ld	a,(TFLG)
+	push	af		; yep, save trace flag
+	xor	a
+	ld	(TFLG),a	; then turn off tracing
+	.TSTNXT	<';'>		; is search checked for?
+	jr	c,cms8		; checked for, so return value
+	.TSTNXT	':'		; checked for by ":;"?
+	jr	nc,cms4		; can't be...
+	.TSTNXT	<';'>		; might be, is it?
+	jr	c,cms7		; it is, so return value
+	ld	hl,(SCANP)
+	dec	hl		; make sure we see the ":" again
+	ld	(SCANP),hl
+cms4:	pop	af		; not checked, restore trace flag
+	ld	(TFLG),a
+	xor	a
+	ld	(NFLG),a	; and eat up the number
+	ld	hl,(N)		; was search successful
+	ld	a,h
+	or	a
+	ret	m		; all OK, so just continue
+
+	IF	E$$TXT
+
+	call	CRLFNO		; no Ctrl/O and restore carriage
+	db	21h		; "ld hl,#" instruction to load message pointer
+	MESSAG	<"%Search fail in iter",CR,LF>
+	dseg
+$$$$$$	defl	$-$$$$$$-1	; message length, not counting the trailing null
+	cseg
+	ld	bc,$$$$$$	; get message size
+	call	PRINT		; so we can print a warning
+
+	ENDIF
+
+	jp	.SCH.I		; else get out of iteration
+
+cms5:	xor	a
+	ld	(NFLG),a	; use up the number
+	ld	hl,(N)
+	ld	a,h
+	or	a		; successful?
+	jp	p,esrh		; nope
+	ld	hl,(ESFLAG)	; yes, get edit search flag
+	ld	a,h
+	or	l
+	jr	z,cms9		; =0, so exit
+	jp	.SCH.V		; else go print something
+
+esrh:	ERROR	SRH,<"Search failure",-1>,STRING
+
+cms7:	ld	hl,(SCANP)
+	dec	hl		; make sure we see the ":;"
+	ld	(SCANP),hl
+cms8:	ld	hl,(SCANP)
+	dec	hl		; make sure we see the ";"
+	ld	(SCANP),hl
+	pop	af		; restore trace flag
+	ld	(TFLG),a
+cms9:	xor	a
+	ld	(CLNF),a	; clear colon flag
+	ret			; then exit
+
+.FFFN:	or	a		; "FN" is Paging Search & Replace, CY=0
+	jr	fff1
+.FFFUND:scf			; "F_" is Destructive Search & Replace, CY=1
+fff1:	ld	a,-1
+	ld	(REPFLG),a	; indicate a replace
+	ld	hl,cmn4		; set to do buffer dumping
+	jr	nc,cmn1		; now join up if "FN"
+CMDCHR	<'_'>			; "_" is Destructive Search
+	ld	hl,cmn7		; set to skip buffer dumping
+	jr	cmn1
+
+CMDCHR	<'N'>			; "N" is the Paging Search
+	ld	hl,cmn4		; set to do buffer dumping
+cmn1:	ld	(TEMP),hl	; save dispatch address
+	call	SEARCH		;  and search
+cmn2:	jp	p,cmn3		; continue if forward direction failure
+	ld	a,h
+	or	a		; success(-1) or bounded fail(0FF00h)?
+	jp	nz,cms1		; one of the above, we're done...
+	call	NEGBC		; backwards fail (hi-bit set), negate count
+cmn3:	push	bc		; save the search counter
+	ld	hl,(TEMP)
+	jp	(hl)		; and dispatch to correct routine...
+
+cmn4:	pop	bc
+	push	bc
+	ld	a,b
+	or	a		; what direction are we going?
+	jp	m,cmn9		; backwards, must go back up a page
+	call	.PPP.P		; forwards, go dump this text buffer
+cmn5:	call	.YYY.Y		; unconditionally yank in a text page
+cmn6:	pop	bc		; restore search counter
+	ld	hl,0		; pre-indicate a failure
+	jp	c,cms1		; no data read, say failure
+	call	CHKSTP		; check for stop flag now on
+	call	.SURCH		; continue the search
+	jr	cmn2		; now check for failure again...
+
+cmn7:	call	.YYY.P		; do we pass yank protection?
+cmn8:	pop	bc
+	push	bc
+	ld	a,b
+	or	a		; what direction are we going?
+	jp	p,cmn5		; forwards, just go yank the next page
+	call	.YYY.C		; backwards, zap the text buffer
+cmn9:	ld	de,-1		; set to go backwards one page
+	call	.PPP.B		;  and then go off and do it
+	ld	hl,(ZZ)
+	ld	(P),hl		; set .=Z (keeping CY bit)
+	jr	cmn6		; continue w/ CY bit indication...
+
+.EEEUND:ld	hl,cmn8		; "E_" is "_" without yank protection
+	ld	a,c
+	ld	(NFLG),a	; restore the argument flag
+	jr	cmn1		; go join the common flow
+
+typ1:	call	CVTSRH		; go convert the special(s)
+typ2:	call	TYPEF		; type a character with case flagging
+TYPSPC:	ld	a,(de)		; fetch a string character
+	inc	de
+	or	a
+	jp	m,typ1		; it's a special character...
+	jr	nz,typ2		; go print if there's something there
+	ret			; exit
+
+CMDCHR	<'G'>			; "G" is get Q-reg into text
+	xor	a
+	ld	(NFLG),a	; use up any number
+	call	GETQRG		; get Q-reg or "_" or "*"
+	ld	hl,CLNF
+	jr	nc,cmg2		; it was "_" or "*"
+	inc	(hl)		; colon modified?
+	jr	z,cmg6		; yes, so really print it
+cmg1:	ld	hl,CLNF
+	ld	(hl),0		; clear the colon flag
+	push	de		; save offset to Q-reg
+	push	bc		; save insert length
+	ld	a,c
+	cpl
+	ld	l,a
+	ld	a,b
+	cpl
+	ld	h,a
+	ex	(sp),hl		; make it -length-1
+	jp	cmi3		; now really insert it
+
+cmg2:	inc	(hl)		; colon modified?
+	jr	z,TYPSPC	; yes, so really print it
+	push	de		; save pointer to data
+cmg3:	ld	a,(de)
+	cp	200q		; is this the special dummy code?
+	jr	nz,cmg4		; nope
+	dec	bc		; yep, punish length by one
+cmg4:	inc	de
+	or	a		; is this the end?
+	jr	nz,cmg3		; nope, keep checking...
+	ld	de,0		; dummy an insert offset
+	call	cmg1		; now do that dummy insert
+	pop	de		; restore the data pointer
+	ld	bc,(LSCHSZ)	;  and get back the -length
+	ld	a,b
+	or	c
+	ret	z		; length=0, exit
+	add	hl,bc		; else back up the insert pointer
+cmg5:	ld	a,(de)		; really get the insert data
+	inc	de
+	or	a
+	call	m,CVTSRH	; go convert the special(s)
+	ld	(hl),a		; store in the insert area
+	inc	hl
+	inc	bc		; more?
+	ld	a,b
+	or	c
+	jr	nz,cmg5		; yes, loop
+	ret			; no, done
+
+cmg6:	ld	hl,(QRSTOR)
+	add	hl,de		; make the pointer absolute
+	jp	PRINTF		;  then print it and exit
+
+CMDCHR	<'I'-100q>		; "TAB" is special form of "I"
+	call	QSKIP		; skip the quoted string
+	ld	hl,(OSCANP)
+	dec	hl		; then enclude the TAB within it
+	ld	(OSCANP),hl
+	call	cmi1		; do the string insertion now
+	ld	de,(LSCHSZ)
+	add	hl,de		; get abs pointer to start of insertion
+	ld	a,TAB
+	ld	(hl),a		;  and ensure TAB as starting character
+	ret			; exit all done
+
+CMDCHR	<'I'>			; "I" is Insert text
+	call	QSKIP		; skip the quoted string
+	jr	nz,cmi1		; <>0 length, a real insert
+	ld	hl,NFLG
+	inc	(hl)		; number to insert?
+	jr	nz,cmi2		; nope, the null insert...
+	ld	a,(N)		; yep, so get the number
+.III.I:	ld	hl,0
+	ld	(LSCHSZ),hl	; pre-clear the insert size
+.BSL.I:	push	af		; save character
+	ld	hl,1		; adjust text up by
+	call	ADJ		;  1 character
+	ld	hl,(P)		; get .
+	ld	de,(TXSTOR)
+	add	hl,de		; make absolute
+	pop	af
+	ld	(hl),a		;  and store new character
+.BSL.P:	ld	hl,(P)
+	inc	hl		; bump .
+	ld	(P),hl
+	ld	hl,(LSCHSZ)	;  and correct insert size
+	dec	hl
+	ld	(LSCHSZ),hl
+	ret			;   then exit
+
+cmi1:	ld	hl,NFLG
+	inc	(hl)		; was there an argument?
+	jr	z,eiia		; yes, error
+cmi2:	ld	hl,0		; indicate no bias
+.SCH.R:	ex	de,hl		; save bias in DE
+	ld	hl,(OSCANP)	; get string start
+	push	hl		;  and save start
+	ld	bc,(QBASE)
+	add	hl,bc		; start now real
+	ex	(sp),hl
+	ld	bc,(SCANP)
+	or	a
+	sbc	hl,bc		; now have -length-1
+	ex	de,hl
+	or	a
+	sbc	hl,de		; now have length+1+bias
+	dec	hl		; now have length+bias
+	push	de		; save insert -length-1
+cmi3:	call	ADJ		; adjust text buffer size
+	pop	bc		; restore insert -length-1
+	inc	bc		; now make into -length
+	ld	(LSCHSZ),bc	; save textual -length
+	pop	de		; restore starting point
+	ld	hl,(QRSTOR)
+	add	hl,de		; make the start absolute
+	ld	a,b
+	or	c
+	ret	z		; exit right now if no length
+	ex	de,hl
+	ld	hl,(P)		; now get .
+	sbc	hl,bc		; then update . to insert's end
+	ld	(P),hl
+	add	hl,bc		; dest is the original .
+	push	bc
+	ld	bc,(TXSTOR)
+	add	hl,bc		; make . abolute
+	pop	bc
+cmi4:	ld	a,(de)
+	ld	(hl),a		; do the real insertion
+	inc	hl
+	inc	de
+	inc	bc		;  for the
+	ld	a,b		;   whole length
+	or	c
+	jr	nz,cmi4
+	ret			; then exit with dst end in HL
+
+eiia:	ERROR	IIA,<"Illegal insert arg">
+
+eipa:	ERROR	IPA,<"Illegal P arg">
+
+ppp1:	jr	z,eipa		; error if =0 page write count
+	ld	a,(TEMP)
+	rla			; "PW"?
+	jr	c,eipa		; yes, also an error
+	ld	hl,CLNXIT
+	push	hl		; set return for colon checking
+.PPP.B:	ld	hl,(TXSTOR)	; from the beginning to
+	ld	bc,(ZZ)		;  the end (all of text)
+	ld	a,(FFFLAG)	;   with optional form feed
+	call	BACKUP		; go back up abs(DE) pages
+	jr	c,IOERR		; I/O type error, die
+	call	.YYY.C		; clear and size up the text buffer
+	xor	a
+	ld	(EOFLAG),a	; and say not at End-of-File
+	ld	a,d
+	or	e
+	scf			; set CY=1 if all was not done
+	ret	nz		; go exit now if all wasn't done
+	jp	.YYY.Y		; simulate the yank & exit w/ CY-bit
+
+ppp2:	ld	e,-1		; guess at always a final form feed
+	ld	a,(TEMP)
+	rla			; good guess ("PW")?
+	jr	c,ppp3		; yes
+.PPP.P:	ld	a,(FFFLAG)
+	ld	e,a		; no, optional form feed ("P")
+ppp3:	ld	hl,(TXSTOR)	; from the beginning to
+	ld	bc,(ZZ)		;  the end (all of text)
+	jr	cmp4		; now go do it...
+
+CMDCHR	<'P'>			; "P" is Page writer
+SUBTTL	Command character "PW"
+	.TSTNXT	'W'		; really "PW"?
+	ld	hl,TEMP
+	rr	(hl)		; save the determination
+	ld	a,(CFLG)
+	or	a		; m,n??
+	jp	m,cmp3		; yes
+	call	GETN		; nope, get a number
+	ex	de,hl		;  and save it
+	ld	a,h
+	or	a
+	jp	m,ppp1		; special if <=0 page write count
+	or	l
+	jr	z,ppp1
+	ld	hl,cmp8
+	push	hl		; set return address to do nothing
+cmp1:	push	de
+	call	ppp2		; dump the text buffer
+	pop	de
+	ld	a,(TEMP)
+	rla			; "PW"?
+	jr	c,cmp2		; yes, so no yank
+	call	.YYY.Y		; simulate the yank
+	ld	hl,CLNXIT
+	ex	(sp),hl		; and set return for colon checking
+	ret	c		; the yank did nothing, exit right now
+cmp2:	call	CHKSTP		; check for stop flag now on
+	dec	de
+	ld	a,d
+	or	e		; again?
+	jr	nz,cmp1		; yes
+cmp5:	or	a		; ensure CY=0 on exit
+cmp8:	ret			; no, exit
+
+cmp3:	call	NLINES		; make m,n into characters
+	ld	c,l		; count goes here
+	ld	b,h
+	ld	hl,(M)		; start from here
+	ld	de,(TXSTOR)
+	add	hl,de		; make it absolute
+	ld	e,0		; never a form feed
+cmp4:	ld	a,e
+	call	PUTBUF		; now put it
+	ret	nc		; all OK, exit
+IOERR:				; I/O errors come here
+
+	IF	E$$TXT
+	ld	bc,-1		; indicate no string
+	ENDIF
+
+IOERRS:				; I/O error with string comes here
+	push	hl		; save text pointer
+	jp	ERRMIO		; save text pointer and say error
+
+.EEEY:	;ld	a,'Y'		; "EY" is yank without protection
+	ld	hl,NFLG
+	ld	(hl),c		; restore the argument flag
+CMDCHR	<'Y'>			; "Y" is Yank-in a buffer
+	ld	c,a
+	ld	hl,CLNXIT
+	push	hl		; do colon checking upon final exit
+	ld	hl,.YYY.Y
+	push	hl		; set checking return to do the yank
+	ld	hl,NFLG
+	inc	(hl)		; any argument?
+	jr	z,enya		; yes, someone made an error...
+	ld	a,(OFLG)
+	or	a		; is there an operator pending?
+	jr	z,cmy1		; nope
+	ld	hl,(NOPR)
+	ld	de,OP$ADD
+	call	CPDEHL		; is the operator "+"?
+	jr	z,cmy1		; yes, leave everything alone
+	ld	de,OP$SUB
+	call	CPDEHL		; is the operator "-"?
+	jr	nz,enya		; neither "+" nor "-", an error...
+	xor	a
+	ld	(OFLG),a	; it's "-", turn off the operator
+	ld	hl,cmy2
+	ex	(sp),hl		; "-Y" is yank in previous buffer
+cmy1:	ld	a,c
+	sub	'Y'		; doing yank protection checking?
+	ret	z		; nope, it's "EY", go exit to do it
+	ld	hl,(ZZ)
+	ld	a,h
+	or	l		; anything to be clobbered in text?
+	ret	z		; no, so OK to yank, go exit
+.YYY.P:	ld	hl,(OUPNTR)
+	bit	0,(hl)		; active output file?
+	ret	z		; no, so OK to yank, exit
+	ld	hl,EDIT
+	bit	D0$YNK,(hl)	; does user really want this??
+	ret	nz		; yes, so always OK to yank, exit
+	ERROR	YCA,<"Y command aborted">
+
+cmy2:	call	.YYY.C		; zap the current text buffer
+	ld	de,-1		; set to go backwards one page
+	jp	.PPP.B		;  and then go off and do it & exit
+
+enya:	ERROR	NYA,<"Numeric arg with Y">
+
+.YYY.Y:	call	.YYY.C		; clear and size up the text buffer
+	xor	a
+	ld	(TEMP+1),a	; and always do a full buffer load
+yyy1:	ld	a,(EOFLAG)	; set CY=1 if "EOFLAG"=-1
+	or	a
+	scf
+	ret	nz		; exit CY=1 if End-of-File
+	ld	bc,(ZMAX)	; get max size
+	dec	bc		;  less 1 for safety
+	ld	e,c		; copy the max value
+	ld	d,b
+	srl	d		;  and find the
+	rr	e
+	srl	d		;   max*(1/4) value
+	rr	e
+	ld	a,d
+	or	a		; is max*(1/4) < 256?
+	jr	nz,yyy2		; nope
+	ld	de,256		; yep, say at least 256
+yyy2:	ld	l,c
+	ld	h,b
+	ld	hl,(ZZ)		; get end of current buffer
+	push	hl
+	or	a
+	sbc	hl,bc		; find real room left
+	ld	a,(TEMP+1)
+	or	a		; loading the full buffer?
+	jp	p,yyy3		; yes
+	ex	de,hl		; no, set desired free as amount left
+yyy3:	pop	hl
+	push	de
+	ld	de,(TXSTOR)
+	add	hl,de		; make pointer absolute
+	pop	de
+	call	GETBUF		; get some data
+	jp	c,IOERR		; I/O type error, die
+	ld	a,(FFFLAG)	; is either the form feed flag
+	ld	c,a
+	ld	a,(EOFLAG)	;  or the End-of-File flag now on?
+	or	c
+	jp	nz,cmp5		; all done if so, exit CY=0
+	ld	a,(TEMP+1)
+	or	a		; loading full buffer?
+	jp	m,cmp5		; nope, so exit now
+	ld	hl,SIZERB	; yep, get (trial) amount to expand
+	ld	de,(CURFRE)
+	call	CPDEHL		; have we already got that amount?
+	jp	nc,cmp5		; if so then no point in asking for more
+	ld	a,(EDIT)
+	bit	D0$EXP,a	; allowing arbitrary expansions?
+	jp	nz,cmp5		; nope, so don't...
+	call	SIZER		; else call the memory sizing routine
+	jp	c,cmp5		; it failed, so just exit
+.AAA.A:	call	.YYY.F		; clear form feed and re-shuffle areas
+	jr	yyy1		;  then recall ourselves
+
+.EEEB:				; A gets 'B' for "EB"
+.EEEG:				; special handling for "EG"
+.EEEI:				; A gets 'I' for "EI"
+.EEEN:				; A gets 'N' for "EN"
+.EEER:				; A gets 'R' for "ER"
+.EEEW:	push	af		; A gets 'W' for "EW"
+	ld	hl,FILBUF	; get pointer to filename buffer
+	call	GETSTG		; get string as argument
+	ld	(hl),0		; force null strings to null
+	call	IREST		;  and go restore the quote
+	call	CHKCLN		; check for a colon modifier
+	pop	af
+	cp	'G'		; is it really "EG"?
+	jr	z,cme6		; yes
+	call	GETFLS		; no, get the file stuff done
+	ret	nc		; no error, just exit
+	db	01h		; "ld bc,..."
+	RAD50	<FNF>
+	call	CPBCDE		; is the error "FNF"?
+	ld	bc,0		; clear BC to print string
+	jp	nz,IOERRS	; other error, fatal
+	ld	a,(NFLG)
+	or	a		; were we really returning a value?
+	jp	p,IOERRS	; no, so die in any case
+	ld	hl,0
+	ld	(N),hl		; else return value of 0
+	ret			; exit
+
+CMDCHR	<'E'>			; "E" is special commands
+	ld	hl,NFLG
+	ld	c,(hl)		; save the number flag
+	ld	(hl),0		; then no more number
+	.SORT	..EEE,Z		; now sort
+	ERROR	IEC,<"Illegal E character">
+
+cme1:	call	.YYY.Y		; clear out and read more text
+	jr	c,cme4		; End-of-File, close input & output
+	call	CHKSTP		; check for stop flag now on
+cme2:	ld	hl,(TXSTOR)	; set start of text
+	ld	bc,(ZZ)		;  and amount of text to write
+	ld	a,b
+	or	c
+	jr	nz,cme3		; there is text to write, do it
+	ld	hl,(OUPNTR)
+	bit	0,(hl)		; no text, is there an output file?
+	jr	z,cme4		; no text and no file, close input
+cme3:	ld	a,(FFFLAG)	; set the optional form feed flag
+	call	PUTBUF		;  and write out the text
+	jp	c,IOERR		; die on any I/O type error
+	ld	hl,(INPNTR)
+	bit	0,(hl)		; does an input file exist?
+	jr	nz,cme1		; yes, get something from it
+cme4:	call	CLSFIL		; close the input and output files
+cme5:	jp	c,IOERR		; die on any error
+	ret			; else exit
+
+.EEEK:	call	KILFIL		; close and kill output file
+	jr	cme5		;  and error check
+
+.EEEP:	call	INPSAV		; save input file status
+	jr	cme5		;  and error check
+
+.EEEA:	call	OUTSAV		; save output file status
+	jr	cme5		;  and error check
+
+cme6:	ld	hl,GEXIT
+	push	hl		; exit and go -or- special function
+	jr	cme7		; go de-condition TECO mode first
+
+.EEEX:	ld	hl,TEXIT
+	push	hl		; exit from TECO
+cme7:	call	XITNOW		; de-condition TECO mode for exits
+	ld	a,(NFLG)
+	or	a		; really the special function call?
+	ret	m		; yes, just go do it
+.EEEC:	call	cme2		; page out the rest of the file
+	jp	.YYY.C		; then exit clearing buffer
+
+.EEEF:	call	CLSOUT		; close the output file
+	jr	cme5		;  and error check
+
+.SCH.T:	ld	hl,0
+.SCH.V:	xor	a
+	ld	(NFLG),a	; ensure no numeric argument
+	ld	(CFLG),a	;  and no comma flag
+	jr	cmv0
+
+CMDCHR	<'V'>			; "V" is Verify
+	ld	hl,0		; ensure no special typeout
+cmv0:	push	hl		; save typeout determination
+	ld	e,h		; get number of lines from "ES" and "EV"
+	ld	d,0
+	ld	a,e
+	or	a
+	jp	m,cmv7
+	jr	nz,cmv1		; number was explicit
+cmv7:	ld	de,1		; else default to one line
+cmv1:	ld	hl,NFLG
+	inc	(hl)		; is there a numeric argument?
+	jr	nz,cmv2		; nope
+	ld	de,(N)		; yep, so use it
+cmv2:	push	de		; save argument for (n)T part of V
+	ld	hl,CFLG
+	inc	(hl)		; is it m,n format?
+	jr	nz,cmv3		; nope, default m to n
+	ld	de,(M)		; yep, set explicit m
+cmv3:	ex	de,hl
+	call	NEGHL		; calculate the (1-m)T
+	inc	hl		;  part of verify
+	call	cmv6		;   and use that for (1-m)T
+	ld	hl,2
+	add	hl,sp
+	ld	a,(hl)		; get typeout determination
+	or	a
+	jp	m,cmv5		; nothing special
+	jr	z,cmv5
+	cp	SPACE		; use line feed?
+	jr	nc,cmv4		; nope
+	ld	a,LF		; yes
+cmv4:	call	TYPEF		; now type the character with case flagging
+cmv5:	pop	hl		; set argument for (n)T part of V
+	inc	sp		; pop that typeout determination
+	inc	sp
+cmv6:	call	NCOM		; compute a number; fall into T command
+CMDCHR	<'T'>			; "T" is the printer
+	call	NLINES		; find number of characters
+	ld	c,l		; move count into here
+	ld	b,h
+	ld	hl,(M)		; get starting point
+	ld	de,(TXSTOR)
+	add	hl,de		;  and make absolute
+	jp	PRINTF		;   and print it with case flagging
+
+CMDCHR	<'W'>			; "W" is Scope Watch
+	ld	hl,(N)
+	push	hl		; preset the possible explicit argument
+	ld	hl,NFLG
+	inc	(hl)		; an argument this time?
+	jr	z,cmw1		; yes, we've got it on the stack
+	ld	hl,(NWATCH)
+	ex	(sp),hl		; no, get the old argument
+	ld	a,(CLNF)
+	or	a		; is this :W?
+	jp	p,cmw1		; not :W, use old argument
+	ld	hl,0
+	ex	(sp),hl		; it is :W, default argument to zero
+cmw1:	call	CHKCLN		; check for a colon modifier
+	pop	hl		; set watch's argument here
+	call	SCREEN		; watch the scope
+	ld	(N),hl		; save returned answer as value
+	ld	a,h
+	or	a
+	ret	m		; value is < 0, so don't change default
+	ld	a,(NFLG)
+	or	a		; was it really :W?
+	ret	m		; yes, just exit now
+	ld	(NWATCH),hl	; no, remember the last argument
+	ret			; then exit
+
+CMDCHR	<'O'-100q>		; "Ctrl/O" means Octal radix
+	ld	a,8
+	jr	rset
+
+CMDCHR	<'D'-100q>		; "Ctrl/D" means Decimal radix
+	ld	a,10
+rset:	ld	(NMRBAS),a	; set the radix
+	ret
+
+eiaa:	ERROR	IAA,<"Illegal A arg">
+
+emem3:	ERROR	MEM,<"Memory overflow">
+
+cma3:	ld	a,(NFLG)
+	ld	(TEMP+1),a	; set TEMP+1 < 0 if "n:A"
+	or	a
+	jp	m,cma5		; it is "n:A"
+cma4:	ld	hl,1
+	ld	(N),hl		; set count to one
+	ld	hl,0
+	ld	(TEMP),hl	;  and load a whole page
+	ld	a,(OFLG)
+	or	a		; is there an operator pending?
+	jr	z,cma5		; nope
+	ld	hl,(NOPR)
+	ld	de,OP$ADD
+	call	CPDEHL		; is the operator "+"?
+	jr	z,cma5		; yes, leave everything alone
+	ld	de,OP$SUB
+	call	CPDEHL		; is the operator "-"?
+	jr	nz,eiaa		; neither "+" nor "-", an error...
+	xor	a
+	ld	(OFLG),a	; it's "-", turn off the operator
+	ld	hl,-1
+	ld	(N),hl		; and set count to minus one
+cma5:	ld	hl,(N)		; legal argument?
+	ld	a,h
+	jp	m,eiaa		; nope, an error...
+	or	l
+	jr	z,eiaa
+cma6:	ld	hl,(ZZ)		; get current text size
+	ld	de,256
+	add	hl,de		; ensure addition of one line
+	call	SIZETX		;  into text buffer
+	jr	nc,emem3	; failed, so error
+	call	.AAA.A		; OK, so read it in
+	jr	c,cma7		; nothing was done this call...
+	ld	a,(FFFLAG)
+	or	a		; did the Form Feed Flag get set?
+	jr	nz,cma8		; yes, always say something added
+	ld	hl,(N)
+	dec	hl		; should we loop again?
+	ld	(N),hl
+	ld	a,h
+	or	l
+	jr	nz,cma6		; yep, so do so
+cma7:	pop	hl
+	inc	hl		; form old text size +1
+	push	hl
+cma8:	pop	hl
+	ld	de,(ZZ)
+	call	CPDEHL		; is text now > old size
+	;jr	nc,		; yes, CY=0
+CLNXIT:	push	af		; save CY flag on stack
+	call	CHKCLN		; check for a colon modifier
+	pop	af		; did we net nothing (CY flag set)?
+	ret	nc		; nope, did something, return a -1
+	ld	hl,0
+	ld	(N),hl		; yep, return 0 instead of -1
+	ret			; exit
+
+CMDCHR	<'A'>			; "A" is Append
+	ld	hl,(ZZ)
+	push	hl		; stack initial text size (Z)
+	ld	a,(CLNF)
+	or	a		; colon modified?
+	jp	m,cma3		; yes, append page or line
+	ld	hl,NFLG
+	inc	(hl)		; numeric argument?
+	jp	nz,cma4		; no, append page w/o returned value
+	ld	hl,(N)		; get the number
+	ld	de,(P)
+	add	hl,de		; indexed by .
+	ex	de,hl
+	pop	hl
+	call	CPDEHL		; within range?
+	ld	hl,-1		; preset -1 return value for failure
+	jp	nc,NCOM		; nope, at or above Z, return -1
+	ld	hl,(TXSTOR)
+	add	hl,de		; yep, make it absolute
+	ld	l,(hl)		;  and get the character
+	ld	h,0		;   avoiding any sign extension
+	jp	NCOM		; now go compute as if number
+
+CMDCHR	<'N'-100q>		; "Ctrl/N" is EOF flag
+	ld	hl,(EOFLAG)	; get End-of-File flag
+	ld	h,0
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'B'-100q>		; "Ctrl/B" is today's Date
+	call	DATE		; get date
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'S'-100q>		; "Ctrl/S" is -length of last String
+	ld	hl,(LSCHSZ)	; get -length of last
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'F'-100q>		; "Ctrl/F" is Switch Register value
+	call	SWITCH		; get Switch Register
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'H'-100q>		; "Ctrl/H" is Time of day
+	call	TIME		; get Time of Day
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'H'>			; "H" means all (0,Z)
+	ld	hl,0
+	ld	(N),hl		; simulate the "B" (or 0)
+	call	comma		; now simulate the comma
+CMDCHR	<'Z'>			; "Z" means end of text
+	ld	hl,(ZZ)		; get end of text value
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'Y'-100q>		; "Ctrl/Y" means .+^S,.
+	call	ndot		; set number to .
+	ld	hl,(N)
+	ld	de,(LSCHSZ)
+	add	hl,de		;  now add in ^S
+	ld	(N),hl
+	call	comma		; fake the comma
+CMDCHR	<'.'>			; "." is current position
+ndot:	ld	hl,(P)		; get .
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<','>			; "," is the m,n separator
+	ld	hl,NFLG
+	inc	(hl)		; was there a "m"?
+	jr	nz,enac		; there should have been
+comma:	ld	hl,(N)
+	ld	(M),hl		; save "m"
+	ld	hl,0
+	ld	(N),hl		; now clear "n" again
+	ld	a,-1
+	ld	(CFLG),a	; and indicate a comma
+CMDCHR	<NUL>			; "NUL" is ignored
+CMDCHR	<LF>			; "LF" is ignored
+CMDCHR	<CR>			; "CR" is ignored
+CMDCHR	<SPACE>			; "SPACE" is ignored
+CMDCHR	<DEL>			; "DEL" is ignored
+	ret			; now return
+
+enac:	ERROR	NAC,<"No arg before ,">
+
+CMDCHR	<'T'-100q>		; "Ctrl/T" means value of next input character
+	ld	hl,NFLG
+	inc	(hl)		; is there an argument?
+	jr	nz,cmt3		; no, so get input as numeric value
+	ld	c,1 SHL T0$BIN	; guess at setting binary output mode
+	ld	hl,CLNF
+	inc	(hl)		; colon modified?
+	ld	hl,ETYPE
+	jr	nz,cmt1		; nope
+	ld	a,(hl)
+	and	c		; is binary output mode already on?
+	jr	z,cmt2		; not on, we must set it on
+cmt1:	ld	c,0		; change to no "ET" modification
+cmt2:	ld	a,c
+	or	(hl)
+	ld	(hl),a		; optional setting of binary mode
+	ld	a,(N)		; get the argument
+	call	TYPEB		;  and type its value on terminal
+	ld	a,c
+	cpl
+	and	(hl)
+	ld	(hl),a		; optional clearing of binary mode
+	xor	a
+	ld	(CLNF),a	; clear the colon flag
+	ret			; exit
+
+cmt3:	ld	hl,CLNF
+	inc	(hl)		; colon modified?
+	jr	nz,cmt4		; nope
+	call	TECOLT		; yep, call the :^T input routine
+	ld	b,0
+	ld	(M),bc		; set type code into "m"
+	ld	hl,CFLG
+	ld	(hl),-1		;  and indicate "m" is active
+	jr	cmt5		; compute final code/value as a number
+
+cmt4:	ld	(hl),0		; clear the colon flag
+	call	TLISTN		; get a Ctrl/T character
+cmt5:	ld	l,a
+ if 0
+	ld	h,0		; no sign extension
+ else
+	rla
+	sbc	a,a
+	ld	h,a
+ endif
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'^'-100q>		; "Ctrl/^" means value of next character
+	call	SCAN		; get next character
+	jr	cmt5		;  and compute as a number
+
+.EEEO:	ld	hl,VERSON	; "EO" is version number
+	jp	NCOM		; go compute as a number
+
+CMDCHR	<'Z'-100q>		; "Ctrl/Z" means size of Q-regs
+	ld	hl,(QZ)		; get size of Q-regs
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'Q'>			; "Q" is value/size in Q-register
+	ld	hl,NFLG
+	inc	(hl)		; is there an argument?
+	ld	hl,0
+	jr	nz,cmqv1	; nope
+	call	QREF		; yep, reference Q-reg
+	ld	c,e		; save Q-reg offset
+	ld	b,d
+	ld	e,(hl)		; get Q-reg size
+	inc	hl
+	ld	d,(hl)
+	ld	hl,(N)		; get the argument
+	ex	de,hl
+	call	CPDEHL		; is argument within range?
+	ld	hl,-1		; preset -1 for out-of-range
+	jp	nc,NCOM		; no, compute with -1 as the number
+	ex	de,hl
+	add	hl,bc		; yes, add offset to this Q-reg
+	ld	de,(QRSTOR)
+	add	hl,de		;  and add in the Q-reg base
+	ld	l,(hl)		; get the character there
+	ld	h,0		;  without sign extension
+	jp	NCOM		; go compute as a number
+
+CMDCHR	<'%'>			; "%" is add to Q-reg value
+	call	GETN		; get the number
+	xor	a
+	ld	(CLNF),a	;  and ensure addition to value
+cmqv1:	push	hl		; save the addition value (or zero)
+	call	QREFVL		; reference Q-reg for value
+	ex	de,hl
+	ld	hl,CLNF
+	inc	(hl)		; colon modified?
+	jr	nz,cmqv2	; no, return or add to value
+	dec	de		; yes, set to Q-reg's return size
+	dec	de
+cmqv2:	ld	(hl),0		; ensure colon flag is now off
+	ex	de,hl
+	dec	hl
+	ld	d,(hl)
+	dec	hl
+	ld	e,(hl)
+	pop	bc
+	ex	de,hl
+	add	hl,bc		; add to Q-reg's value
+	ex	de,hl
+	ld	(hl),e
+	inc	hl
+	ld	(hl),d
+	ex	de,hl		; then get the new value
+	jp	NCOM		;  and compute as a number
+
+CMDCHR	<'&'>			; "&" is logical AND
+	ld	hl,OP$AND	; set for 'AND'
+	jr	op
+
+CMDCHR	<'#'>			; "#" is logical OR
+	ld	hl,OP$OR	; set for 'OR'
+	jr	op
+
+CMDCHR	<'/'>			; "/" is division
+	ld	hl,OP$DIV	; set for divide
+	jr	op
+
+CMDCHR	<'*'>			; "*" is multiplication
+	ld	hl,OP$MUL	; set for multiply
+	jr	op
+
+CMDCHR	<'-'>			; "-" is subtraction
+	ld	hl,OP$SUB	; set for subtract
+	jr	op
+
+CMDCHR	<'+'>			; "+" is addition
+opplus:	ld	hl,OP$ADD
+op:	ld	(NOPR),hl	; save the operator dispatch
+	ld	hl,(N)
+	ld	(NACC),hl	; save current number in accumulator
+	ld	hl,0
+	ld	(NP),hl		; no digits found now
+	xor	a
+	ld	(NFLG),a	; indicate no number pending
+	dec	a
+	ld	(OFLG),a	; but operator pending
+	ret			;  and return
+
+CMDCHR	<'('>			; "(" is start of new expression
+	ld	a,(OFLG)
+	or	a		; operator pending?
+	ld	hl,0
+	call	z,NCOM		; no, initialize us
+	ld	hl,PCNT
+	inc	(hl)		; count as another paren push
+	ld	hl,NOPR
+	ld	bc,4		; NOPR,NACC
+	call	.PUSHP		; save accumulator
+	jr	opplus		; then set up as if "+"
+
+CMDCHR	<')'>			; ")" is end of expression
+	ld	a,(NFLG)
+	or	a		; anything before this?
+	jp	p,eabp		; badness if not
+	ld	hl,PCNT
+	dec	(hl)		; can we pop a paren?
+	jp	m,eabp		; no, error
+	ld	hl,NOPR
+	ld	bc,4		; NACC,NOPR
+	call	.POP		; restore operator
+	ld	de,(N)		; get value inside parens
+	jr	dig4		;  and treat as a number
+
+eabp:	ERROR	NAP,<"No arg before )">
+
+enum:	ERROR	ILN,<"Illegal number">
+
+CMDCHR	<'9'>			; "9" is a numeric digit
+CMDCHR	<'8'>			; "8" is a numeric digit
+	ld	c,a
+	ld	a,(NMRBAS)
+	cp	10		; is radix decimal or hexidecimal?
+	ld	a,c
+	jr	c,enum		; no, octal, so error
+CMDCHR	<'7'>			; "7" is a numeric digit
+CMDCHR	<'6'>			; "6" is a numeric digit
+CMDCHR	<'5'>			; "5" is a numeric digit
+CMDCHR	<'4'>			; "4" is a numeric digit
+CMDCHR	<'3'>			; "3" is a numeric digit
+CMDCHR	<'2'>			; "2" is a numeric digit
+CMDCHR	<'1'>			; "1" is a numeric digit
+CMDCHR	<'0'>			; "0" is a numeric digit
+.BSL.N:	sub	'0'		; make into binary digit
+	cp	9+1		; hexidecimal digit?
+	jr	c,dig1		; nope
+	sub	'A'-10-'0'	; yep, so correct it
+dig1:	ld	hl,NFLG
+	inc	(hl)		; any digit before this?
+	jr	nz,dig5		; no, so initialize us
+	ld	hl,(NP)		; yes, so get old number
+	ld	e,l		;  and save it
+	ld	d,h
+	add	hl,hl		; times 2
+	add	hl,hl		; times 4 now
+	ld	c,a
+	ld	a,(NMRBAS)	; radix?
+	cp	10
+	jr	z,dig2		; decimal
+	jr	c,dig3		; octal
+	add	hl,hl		; hexidecimal
+	jr	dig3
+dig2:	add	hl,de		; add in any correction factor
+dig3:	add	hl,hl		; times 8, 10, or 16 by now
+	ld	b,0
+	add	hl,bc		;  and add in new digit
+	ld	(NP),hl		; save the number
+	ex	de,hl
+dig4:	ld	hl,(NOPR)
+	ld	a,h		; TODO: default to OP$ADD for no-op
+	or	l
+	jr	z,OP$ADD
+jphl:	jp	(hl)		; dispatch on operator
+
+OP$SUB:	ld	a,e		; -
+	cpl
+	ld	e,a
+	ld	a,d
+	cpl
+	ld	d,a
+	inc	de
+OP$ADD:	ld	hl,(NACC)	; +
+	add	hl,de		; form result
+	ex	de,hl
+svres:	ld	(N),de		; save the result
+	xor	a
+	ld	(OFLG),a	;  and indicate a number
+	dec	a		;   but no operator
+	ld	(NFLG),a
+	ret			; then exit
+
+dig5:	ld	e,a		; copy first digit
+	ld	d,0
+	ld	(NP),de		; save it in number accumulator
+	jr	ncom1		; enter processing
+
+CMDCHR	<'B'>			; "B" is zero
+	ld	hl,0
+NCOM:	ex	de,hl		; value in DE
+	ld	hl,0
+	ld	(NP),hl		; usually we set NP to 0
+ncom1:	ld	a,(OFLG)
+	or	a		; operator?
+	jr	nz,dig4		; yes
+	ld	hl,0
+	ld	(NACC),hl	; no, so initialize us
+	ld	(NOPR),hl
+	jr	dig4		; and continue
+
+OP$AND:	ld	hl,(NACC)	; get mask
+	ld	a,l
+	and	e		; do the 'AND'
+	ld	e,a
+	ld	a,h
+	and	d
+	ld	a,a
+	jr	svres		; then finish up
+
+OP$OR:	ld	hl,(NACC)
+	ld	a,l
+	or	e		; do the 'OR'
+	ld	e,a
+	ld	a,h
+	or	d
+	ld	d,a
+	jr	svres		; then finish up
+
+; HLDE = DE * (NACC)
+
+OP$MUL:	ld	bc,(NACC)	; set the multiplier
+	ld	hl,svres
+	push	hl		; stack return address
+MULTD:	ld	hl,0		; clear low order
+	ld	a,16		; number of bits in a word
+mu1:	add	hl,hl		; shift low order
+	rl	e		;  into high order
+	rl	d
+	jr	nc,mu2
+	add	hl,bc		; add into low order
+	jr	nc,mu2
+	inc	de		; account for CY
+mu2:	dec	a		; more?
+	jr	nz,mu1		; yes
+	ex	de,hl
+	ret			; no
+
+; DE = (NACC) / DE, remainder in HL
+
+OP$DIV:	ld	c,e		; set the divisor
+	ld	b,d
+	ld	de,(NACC)	;  and the dividend
+	ld	hl,svres
+	push	hl		; stack return address
+DIVD:	ld	hl,0		; clear the remainder
+	ld	a,16		; number of bits in a row
+dv1:	rl	e		; shift
+	rl	d		;  the dividend
+	adc	hl,hl		;   into the remainder
+	sbc	hl,bc		; can we subtract?
+	jr	nc,dv2		; yes, we just did it
+	add	hl,bc		; no, restore remainder
+dv2:	ccf			; fix the carry bit
+	dec	a		; more?
+	jr	nz,dv1		; yes
+	rl	e		; no, fix quotient
+	rl	d
+	ret			; and return
+
+CMDCHR	<'_'-100q>		; "Ctrl/_" is the unary complement operator
+	ld	a,(NFLG)
+	or	a		; is there a number?
+	jp	p,ena1		; there should have been
+	ld	hl,(N)
+	call	CPLHL		; do a complement
+	ld	(N),hl
+	ret			; and leave
+
+ena1:	ERROR	NAB,<"No arg before ",'_'-100q>
+
+CMDCHR	<'E'-100q>		; "Ctrl/E" is form feed flag
+	ld	ix,FFFLAG	; set offset pointer to flag
+	jr	cmcx1		;  and go join the common code
+
+CMDCHR	<'X'-100q>		; "Ctrl/X" is search mode flag
+	ld	ix,SFLG		; set offset pointer to flag
+cmcx1:	ld	hl,NFLG
+	ld	c,(hl)		; set argument determination
+	ld	(hl),0		;  and use up any number
+	jr	cmcx0
+
+.EEED:	ld	ix,EDIT		; "ED" is EDitor level
+	jr	cmcx0
+
+.EEEH:	ld	ix,EHELP	; "EH" is Edit Help level
+	jr	cmcx0
+
+.EEES:	ld	ix,ESFLAG	; "ES" is Edit Search flag
+	jr	cmcx0
+
+.EEET:	ld	ix,ETYPE	; "ET" is Edit Typeout flag
+	jr	cmcx0
+
+.EEEU:	ld	ix,EUFLAG	; "EU" is case flagging flag
+	jr	cmcx0
+
+.EEEV:	ld	ix,EVFLAG	; "EV" is Edit Verify flag
+cmcx0:	ld	a,c
+	inc	a		; setting a new value?
+	jr	nz,cmcx3	; nope
+	ld	de,(N)		; yep, get the new value
+	ld	hl,CFLG
+	inc	(hl)		; m,n form?
+	jr	nz,cmcx2	; no
+	ld	a,(ix)
+	or	e		; set bits (OR) from old flag value into n
+	ld	e,a
+	ld	a,(ix+1)
+	or	d
+	ld	d,a
+	ld	hl,(M)
+	ld	a,l
+	cpl
+	and	e		; clear set bits (AND NOT) of m from that result
+	ld	e,a
+	ld	a,h
+	cpl
+	and	d
+	ld	d,a
+cmcx2:	xor	a
+	ld	(CFLG),a	; turn off the comma flag
+cmcx3:	ex	de,hl
+	ld	a,1
+	call	FLAGRW		; now alert TECOIO with A<>0
+	inc	c		; argument?
+	jr	z,cmcx4		; yes
+	ld	l,(ix)		; no, return value
+	ld	h,(ix+1)
+	jp	NCOM		;  and compute as a number
+
+cmcx4:	ld	(ix),l		; set the new value
+	ld	(ix+1),h
+	ret			;  and exit
+
+.EEEJ:	ld	hl,(N)		; get the argument value
+	xor	a
+	call	FLAGRW		; alert TECOIO with A=0
+	jp	NCOM		; compute what's returned as a number
+
+CMDCHR	<'Q'-100q>		; "^Q" converts 'L' commands to 'C' commands
+.QQQ.Q:	ld	hl,(P)
+	push	hl		; save .
+	call	.VVV.N		; now move . according to 'L' command
+	pop	de
+	ld	(P),de		; restore original .
+	or	a
+	sbc	hl,de		;  and find delta-dot
+	jp	NCOM		; use that as a number
+
+CMDCHR	<'U'>			; "U" is Q-reg number setter
+	ld	hl,NFLG
+	inc	(hl)		; any number?
+	jr	nz,enau		; there must be
+	call	QREFVL		; reference the Q-reg for value
+	ld	de,(N)
+	dec	hl
+	ld	(hl),d		; now set the number
+	dec	hl
+	ld	(hl),e
+	ld	hl,CFLG
+	inc	(hl)		; m,n form?
+	ld	hl,(M)		; get m in case m,n form
+	jp	z,NCOM		; yep, go exit computing as a number
+	xor	a
+	ld	(CFLG),a	; nope, clear comma flag
+	ret			;  then exit
+
+enau:	ERROR	NAU,<"No arg before U">
+
+CMDCHR	<'R'-100q>		; "^R" read/set Radix flag
+	ld	hl,NFLG
+	inc	(hl)		; any argument?
+	jr	z,cmr1		; yes, setting radix
+	ld	hl,(NMRBAS)	; no, reading radix
+	ld	h,0
+	jp	NCOM		; so return it
+
+cmr1:	ld	hl,(N)		; get the radix to set
+	ld	a,h
+	or	a
+	jr	nz,erdx		; > 16, error
+	ld	a,l
+	cp	10		; decimal?
+	jr	z,cmr2		; yes
+	cp	8		; octal?
+	jr	z,cmr2		; yes
+	cp	16		; hexidecimal?
+	jr	nz,erdx		; nope, error
+cmr2:	ld	(NMRBAS),a	; set the correct radix
+	ret			;  and exit
+
+erdx:	ERROR	IRA,<"Illegal radix arg">
+
+CMDCHR	<':'>			; ":" is the search modifier
+	ld	a,-1
+	ld	(CLNF),a	; set colon flag
+	.TSTNXT	':'		; double colon?
+	ret	nc		; no
+	ld	a,-2
+	ld	(CLNF),a	; yes means flag = -2
+	ret			; exit
+
+CMDCHR	<'J'>			; "J" is move pointer
+	xor	a
+	ld	(NFLG),a	; use up the number
+	ld	hl,(N)		; now get the number
+	jr	cmc1		;  and go set .
+
+CMDCHR	<'R'>			; "R" is move pointer characters
+	call	GETN		; get the number of characters
+	call	NEGHL		; this is the reverse move
+	jr	.FFF.R		; go join common code
+
+CMDCHR	<'C'>			; "C" is move pointer characters
+	call	GETN		; get the number of characters
+.FFF.R:	ld	de,(P)
+	add	hl,de		; calculate new .
+cmc1:	call	BZCHK		; check for validity
+	ld	(P),hl		; set new .
+	ret			;  and exit
+
+.FFFR:	call	QSKIP		; "FR" is replace, skip insert string
+	ld	hl,(LSCHSZ)	; get -length of last found string
+	ld	a,(CFLG)
+	or	a		; is it m,n form?
+	jp	p,ffr1		; nope
+	call	NLINES		; yep, convert m,n into +length
+	ld	de,(M)
+	ld	(P),de		;  and position to the start
+ffr1:	ld	a,(NFLG)
+	inc	a		; a numeric argument?
+	jr	nz,ffr2		; nope
+	ld	hl,(N)		; yep, get it for +/-(length)
+ffr2:	xor	a
+	ld	(NFLG),a	; use up any number
+	push	hl
+	ld	hl,.SCH.R
+	ex	(sp),hl		; set return to do actual replacement
+ffr3:	ld	a,h
+	or	a
+	jp	p,NEGHL		; >0 is forward delete, just change sign (<0 is delete)
+	push	hl		; save deletion amount/direction
+	call	.FFF.R		; <0 is backward (-nD = -nC nD)
+	pop	hl		; restore the delete count
+	ret			;  and exit
+
+CMDCHR	<'D'>			; "D" is Delete characters
+	ld	a,(CFLG)
+	or	a		; is form m,nD ?
+	jp	m,cmk1		; yes, so pretend it is m,nK
+	call	GETN		; get the number of characters
+	jr	cmk2		;  and join common deletion code
+
+CMDCHR	<'K'>			; "K" is the line deleter
+cmk1:	call	NLINES		; get the number of lines
+	ld	de,(M)		; starting from here
+	ld	(P),de
+cmk2:	call	ffr3		; go do any positioning needed, etc.
+	IF	$ NE ADJ	; now do it
+	.ERROR
+	ENDIF
+
+SUBTTL	Adjust text area routine
+; HL = 0 means no adjustment
+; HL < 0 means shrink area by abs(HL)
+; HL > 0 means enlarge area by HL
+
+ADJ:	ld	a,h		; check change amount
+	or	a
+	jp	m,adj1		; <0 means shrink area
+	or	l
+	ret	z		; =0 means no change
+	ld	de,(ZZ)		; get end of text
+	add	hl,de		; now have new size
+	call	SIZETX		; check out the size
+	jr	nc,emem2	; we can't do it
+	ld	(ZZ),hl		; update the buffer size
+	ex	de,hl		; DE = dst (new ZZ), HL = src (old ZZ)
+	push	hl
+	ld	bc,(P)		; get .
+	or	a
+	sbc	hl,bc		; get count
+	ld	c,l
+	ld	b,h
+	pop	hl
+	ld	a,b
+	or	c		; anything to do?
+	ret	z		; no, exit
+	push	bc
+	ld	bc,(TXSTOR)	; get absolute pointer bias
+	add	hl,bc		; make pointers absolute
+	ex	de,hl
+	add	hl,bc
+	ex	de,hl
+	pop	bc
+	dec	de
+	dec	hl
+	lddr			; move block up
+	ret			; now exit
+
+emem2:	ERROR	MEM,<"Memory overflow">
+
+adj1:	push	hl
+	ex	de,hl
+	ld	hl,(P)		; get .
+	or	a
+	sbc	hl,de		; find end of the delete
+	ld	de,(ZZ)
+	call	CPDEHL		; is delete too big?
+	jr	c,edtb		; yep
+	pop	hl
+	push	hl
+	add	hl,de
+	ld	(ZZ),hl		; set new data size
+	ld	hl,(P)
+	pop	bc
+	push	de		; push old ZZ
+	ld	e,l		; dst is .
+	ld	d,h
+	or	a
+	sbc	hl,bc		; src
+	ex	de,hl		; DE = src
+	ex	(sp),hl		; push dst, pop old ZZ
+	or	a
+	sbc	hl,de
+	ld	c,l		; len = old ZZ - src
+	ld	b,h
+	pop	hl
+	ex	de,hl		; src in HL, dst in DE
+	ld	a,b
+	or	c		; anything to do?
+	ret	z		; no, fast exit
+	push	bc
+	ld	bc,(TXSTOR)	; get buffer bias
+	add	hl,bc		; make pointers absolute
+	ex	de,hl
+	add	hl,bc
+	ex	de,hl
+	pop	bc
+	ldir			; move block down
+	ret			; now exit
+
+edtb:	ERROR	DTB,<"Delete too big">
+
+CMDCHR	<'O'>			; "O" is Goto tag
+	ld	hl,TAGBUF	; get the tag buffer pointer
+	push	hl
+	call	GETSTG		; get string as argument
+	ld	(hl),0		;  and force null tags to null
+	pop	de		; get the tag buffer pointer again
+	ld	hl,NFLG
+	inc	(hl)		; indexed goto?
+	jr	z,cmo5		; yep, find correct tag from list
+cmo1:	xor	a
+	ld	(NFLG),a	; use up any number
+	ld	hl,(ITRST)
+	ld	(SCANP),hl	; start search at iteration start
+cmo2:	push	de
+	.SKPSET	'!'		; skip until a !
+	call	TRACE		; trace the ! if tracing
+	ld	(QUOTE),a	; set ! as terminating quote
+	call	QCHK		; unless something else ends it
+	pop	hl		; get back the tag's start
+	push	hl
+cmo3:	push	hl
+	call	SCNQST		; scan for end of found tag
+	pop	hl
+	jr	z,cmo8		; branch out if end of found tag found
+	cp	(hl)		; not end, a match?
+	inc	hl
+	jr	z,cmo3		; continue until end if match
+	call	QSKPE		; scan to found tag's end if no match
+	pop	de
+	jr	cmo2		;  then find the next tag
+
+cmo4:	ld	a,(hl)
+	inc	hl
+	or	a		; tag buffer exhausted?
+	jp	z,IREST		; yep, no more, just go quit
+	ld	e,l		; reset the tag starting position
+	ld	d,h
+cmo5:	ld	l,e		; get a pointer to the trial tag
+	ld	h,d
+cmo6:	ld	a,(hl)
+	cp	','		; comma separator?
+	jr	z,cmo7		; yes, end this tag
+	or	a		; no, end of tag buffer?
+	inc	hl
+	jr	nz,cmo6		; not end, continue looping...
+	dec	hl		; buffer end, correct pointer
+cmo7:	ld	bc,(N)
+	dec	bc		; is this the occurance we want?
+	ld	(N),bc
+	ld	a,b
+	or	a
+	jp	p,cmo4		; no, we must keep looking
+	ld	(hl),0		; yes, flag tag's end with a null
+	call	CPDEHL		; is it a null tag?
+	jr	nz,cmo1		; it's non-null, go join common flow
+	jp	IREST		; it's a null tag, just quit
+
+cmo8:	pop	de
+	ld	a,(hl)
+	or	a		; also at desired tag's end?
+	jr	nz,cmo2		; nope, so find next tag
+	jr	IREST		; yep, exit restoring quote
+
+SUBTTL	Skip over command
+
+SKPSET:	ex	(sp),hl
+	ld	c,(hl)		; fetch argument (1 or 2 chars)
+	inc	hl
+	ld	b,(hl)
+	inc	hl
+	ex	(sp),hl
+	ld	(TEMP2),bc
+	call	IREST		; restore escape as quote
+	ld	a,(TFLG)
+	ld	(TEMP),a	; save trace flag
+	xor	a
+	ld	(TFLG),a	; then disable trace during skip
+skp1:	call	SCNUPP		; get next character
+skp2:	ld	bc,(TEMP2)
+	cp	c		; is it the special character?
+	jr	z,skp4		; yes, so exit
+	or	a		; is this a null?
+	jr	z,skp3		; simply ignore any null...
+	cp	b		; is it the alternate character?
+	jr	z,skp4		; yes, so exit
+skp3:	ld	hl,skp1
+	push	hl		; stack a return address
+	.SORT	..CSM		; sort on special skippers
+	ret			; non-specials are ignored
+
+skp4:	ld	b,a
+	ld	a,(TEMP)
+	ld	(TFLG),a	; restore the trace flag
+	ld	a,b
+	ret			;  and exit
+
+.CSMUA:	call	SCNCTL		; get next as control character
+	jr	skp2		;  and go check it
+
+ccheck:	call	SCNUPP		; get next character as upper case
+	ex	(sp),hl
+	ld	e,(hl)		; get table pointer
+	inc	hl
+	ld	d,(hl)
+	inc	hl
+	ex	(sp),hl
+	ex	de,hl
+	dec	hl
+	ld	b,(hl)		; get count
+cck1:	dec	hl
+	cp	(hl)		; is it in the table? TODO: use cpdr!
+	ret	z		; yes, exit Z=1
+	djnz	cck1		; no, but keep checking...
+	dec	b		; return NZ
+	scf
+	ret
+
+.CSME:	call	ccheck		; check "E" character
+	 dw	..CSME		;  against EB, EG, EI, EN, ER, EW, E_
+	jr	z,.CSMQ		; it's one of those, skip a string
+	ret			; else do nothing
+
+.CSMF:	call	ccheck		; check "F" character
+	 dw	..CSMF		;  against FB, FC, FN, FR, FS, F_
+	ret	c		; none of the above, do nothing
+	cp	'B'		; "FB"?
+	jr	z,.CSMQ		; yes, only skip 1 string
+	cp	'R'		; "FR"?
+	jr	z,.CSMQ		; yes, only skip 1 string
+	call	QSKP		; ignore 1 quoted string
+.CSMQ:	call	QSKP		; ignore 1 quoted string
+IREST:	ld	a,ESC		; set to restore quote as Escape
+	jr	qck1		; go do it
+
+QCHK:	ld	a,(QFLG)	; quote flag?
+	or	a
+	ret	z		; nope
+	call	SCAN		; yes, so get the quote character
+qck1:	ld	hl,QFLG
+	ld	(hl),0		; now clear the quote flag
+qck2:	ld	(QUOTE),a	;  and set quote character
+	ret			; now exit
+
+.CSMY:	ld	hl,.CSMQ
+	push	hl		; ignore a string quoted on
+	jr	qck2		;  this character
+
+.CSMRQ:	ld	hl,.CSMQ
+	push	hl		; skip a quoted string after the Q-reg
+.CSMR:	call	SCAN		; skip the Q-reg name
+	cp	'.'		; was it a local Q-reg name?
+	ret	nz		; nope
+	jp	SCAN		; yep, scan off one more character...
+
+CMDCHR	<'@'>			; "@" is quote flag setter
+.CSMA:	ld	a,-1
+	ld	(QFLG),a	; @ found; set quote flag
+	ret			; exit
+
+SUBTTL	Error message processor
+
+	IF	E$$TXT
+
+R50NA?	defl	('N'-('A'-1))*50q*50q + 'A'-('A'-1)*50q + 0
+R50I?C	defl	('I'-('A'-1))*50q*50q + 0*50q + 'C'-('A'-1)
+
+ERRORA:	ex	(sp),hl
+	ld	e,(hl)		; get 3rd RAD50 character
+	ld	d,0
+	inc	hl
+	ex	(sp),hl
+	ex	de,hl
+	ld	bc,R50NA?
+	add	hl,bc		; now form "NA?"
+	ex	de,hl		; result in DE
+	db	21h		; "ld hl,#" instruction to load message pointer
+	MESSAG	<"No arg before ",-1>
+	jr	err1		;  and go to common processing
+
+ERRORC:	ex	(sp),hl
+	ld	e,(hl)		; get 2nd RAD50 character
+	ld	d,0
+	inc	hl
+	ex	(sp),hl
+	ex	de,hl
+	add	hl,hl		; make into
+	add	hl,hl		;  real
+	add	hl,hl		;   2nd character
+	ld	bc,R50I?C
+	add	hl,bc		; now form "I?C"
+	ex	de,hl		; result in DE
+	db	21h		; "ld hl,#" instruction to load message pointer
+	MESSAG	<"Illegal ",-1," character">
+err1:	ex	(sp),hl
+	ld	c,(hl)		; get last/middle character
+	ld	b,0
+	inc	hl
+	ex	(sp),hl
+	push	hl		; stack message pointer
+	jr	ERRMIO		; and go to common processing
+
+ERRORS:	ex	(sp),hl
+	ld	e,(hl)		; get RAD50 of error code
+	inc	hl
+	ld	d,(hl)
+	inc	hl
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)
+	inc	hl
+	ex	(sp),hl
+	push	bc		; stack message pointer
+	ld	bc,0		; then flag for following string
+	jr	ERRMIO		; now do it
+
+	ENDIF
+
+ERRMSG::ex	(sp),hl
+	ld	e,(hl)		; get RAD50 of error code
+	inc	hl
+	ld	d,(hl)
+	inc	hl
+
+	IF	E$$TXT
+
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)
+	inc	hl
+
+	ENDIF
+
+	ex	(sp),hl
+
+	IF	E$$TXT
+
+	push	bc		; save the text pointer
+
+	ENDIF
+
+ERRMIO:	ld	(TEMP2),bc
+	ld	hl,(SCANP)
+	ld	(ERRPOS),hl	; save erring SCANP
+
+	IF	E$$TXT
+
+	ld	a,(EHELP)	; get edit help level
+	and	03h		;  masked to bits 1..0
+	dec	a		;   and less 1
+	jr	nz,err2		; not EH=1, so keep string pointer
+	pop	bc
+	ld	bc,0		; EH=1, so no more string pointer
+	push	bc
+err2:	pop	bc
+	ld	(TEMP),bc	; now save the string pointer
+
+	ENDIF
+
+	ld	bc,TECOCR
+	push	bc		; set the restart return address
+	ld	a,(EHELP)
+	bit	2,a		; desire failing command auto-print?
+	jr	z,err3		; nope
+	ld	bc,(ERRPOS)	; yep, is there an error position?
+	ld	a,b
+	jp	m,err3		; if none, then forget it...
+	or	c
+	jr	z,err3
+	pop	bc
+	ld	bc,ERR4EH	; else print failing command on exit
+	push	bc
+err3:	call	ALLERR		; tell TECOIO about the error
+	ld	bc,-1
+	push	bc		; flag end of characters
+	ld	bc,50q		; set to divide by 50q
+err4:	call	DIVD		; divide by 50q
+	push	hl		;  and save remainder
+	ld	a,d
+	or	e		;   any answer left?
+	jr	nz,err4		;    loop if so...
+	call	CRLFNO		; no ^O, restore carriage
+	ld	a,'?'-('A'-1)	; now set for printing a "?"
+err5:	add	a,'A'-1		; make a character
+	cp	'Z'+1		; really alphabetic?
+	jr	c,err6		; yes, so type it
+	add	a,'0'-36-('A'-1); no, so convert to numeric
+err6:	call	TYPE		;  and type it
+	pop	hl		; get next
+	ld	a,h
+	or	a
+	ld	a,l
+	jp	p,err5		;  if any...
+
+	IF	E$$TXT
+
+	ld	hl,(TEMP)	; get the string pointer
+	ld	a,h
+	or	l
+	ret	z		; if any...
+	ld	de,FILBUF	; preset for printing a filename
+	ld	a,TAB		; start with a TAB
+err7:	call	TYPE		; type a character
+	ld	a,(hl)		; get string character
+	inc	hl
+	or	a
+	jr	z,err8		; if the string's end...
+	jp	p,err7		; or more
+	ld	a,(TEMP2)	; else get last/middle character
+	or	a
+	jr	nz,err7		;  if any...
+	ld	de,SCHBUF	; else do the search buffer
+err8:	ld	bc,(TEMP2)
+	ld	a,b
+	or	c		; is a quoted string to come?
+	ret	nz		; no, final end
+	ld	a,SPACE		; yes, start with
+	call	TYPE		;  a space
+	ld	a,'"'		; then the
+	call	TYPE		;  leading "
+	call	TYPSPC		; now go do the buffered string
+	ld	a,'"'		; set the closing "
+	call	TYPE		;  and then type that
+
+	ENDIF
+
+	ret			; now exit
+
+SUBTTL	Q-Register reference
+
+;		QREF				QREFVL
+; Returns:	HL = pointer to Q-reg size	HL = pointer to Q-reg value +2
+; 		DE = offset to base of Q-reg	DE = Q-reg # times 4
+; 		"QNMBR" set as specified	"QNMBR" set as specified
+
+QREFVL:	ld	hl,q2
+	push	hl		; set flag for value reference only
+QREF:	call	SCNUPP		; get next character
+	ld	c,0		; guess at a normal Q-register name
+	cp	'.'		; local to macro level Q-register?
+	jr	nz,QREF1	; nope
+	call	SCNUPP		; yep, fetch the sub-name character
+	ld	c,LCLQRG-1	; flag as such with the offset
+QREF1:	call	ALPHAN		; must be alphanumeric
+	jr	nc,eqrg		;  but it is not
+	sub	'A'-1		; is it alpha?
+	jr	nc,q1		; yes, range is 1-26
+	add	a,'Z'-'0'+1	; else range is 27-36
+q1:	add	a,c		; add in any needed local level bias
+QREF0:	ld	(QNMBR),a	; save the Q-reg number
+
+SUBTTL	Get sum of Q-Register in "QNMBR" (QSUMY)
+
+QSUMY:	ld	a,(QNMBR)	; get the Q-reg number
+
+SUBTTL	Get sum of Q-Register in A (QSUMX)
+
+QSUMX:	ld	b,a		; setup counter
+	pop	hl
+	push	hl
+	ld	de,q2
+	call	CPDEHL		; special reference for value only?
+	ld	hl,QARRAY	; get address of Q-reg array
+	ld	de,0		; start offset of reg at 0
+	jr	nz,q4		; no, enter counting loop
+	ex	de,hl
+	ld	l,b
+	ld	h,0
+	add	hl,hl		; Q-reg number times 2
+	add	hl,hl		;  then times 4
+	add	hl,de		; point to Q-reg value +2
+q2:
+ if 1
+	nop			; for debug!
+ endif
+	ret			;  and exit
+
+q3:	ld	a,(hl)
+	add	a,e		; sum the total offset
+	ld	e,a
+	inc	hl
+	ld	a,(hl)
+	adc	a,d
+	ld	d,a
+	inc	hl
+	inc	hl		; and skip the value spot
+	inc	hl
+q4:	djnz	q3		; loop until all counted
+	ret
+
+eqrg:	ERROR	IQN,<"Illegal Q-reg name">
+
+CMDCHR	<'['>			; "[" is Q-reg push
+	call	QREF		; reference the Q-register
+	ld	a,(QNMBR)
+	push	af		; save number of that register
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	push	de		; save size of that register
+	ld	a,AUXQRG
+	ld	(QNMBR),a	; now set the aux Q-reg's number
+	call	QSUMY		; sum up the aux Q-reg
+	ld	a,(hl)		; get its current size
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	pop	de
+	add	hl,de		; add in the ref'd Q-reg's size
+	ld	de,4
+	add	hl,de		;  and add in 4 for goodness
+	call	QADJ		; now adjust (up) its size
+	ld	a,(hl)
+	add	e		; get pointer to its end+1
+	ld	e,a
+	inc	hl
+	ld	a,(hl)
+	adc	a,d
+	ld	d,a
+	pop	af		; get back ref'd Q-reg number
+	push	de		;  and save that pointer
+	call	QSUMX		;   and sum up that Q-reg
+	ld	bc,(QRSTOR)
+	ex	de,hl
+	add	hl,bc		; abs ptr to ref'd Q-reg
+	ex	(sp),hl
+	add	hl,bc		; abs ptr to aux Q-reg end+1
+	ex	de,hl
+	inc	hl		; skip over the size/value
+	inc	hl
+	inc	hl
+	inc	hl
+	ld	bc,4
+	dec	de
+	dec	hl
+	lddr			; save value and size
+	inc	hl
+	ld	c,(hl)		; now get size into here
+	inc	hl
+	ld	b,(hl)
+	pop	hl
+cmsb1:	ld	a,b
+	or	c		; more to move?
+	ret	z		; no, done
+	ld	a,(hl)
+	inc	hl
+	ld	(de),a		; yes, move a byte
+	dec	de
+	dec	bc
+	jr	cmsb1		; and loop for more
+
+cmcb1:	ld	a,(NFLG)
+	or	a		; returning a value?
+	jp	p,ecpq		; nope, so error
+	pop	hl
+	ld	(N),hl		; yep, return 0 as the value
+	ret			;  and exit
+
+ecpq:	ERROR	CPQ,<"Can't pop Q-reg">
+
+CMDCHR	<']'>			; "]" is Q-reg pop
+	call	CHKCLO		; check for optional colon modifier
+	call	QREF		; reference the Q-register
+	ld	a,AUXQRG	; get number of aux Q-reg
+	call	QSUMX		;  and sum it up
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)
+	push	bc		; save its current size
+	ld	a,b
+	or	c
+	jr	z,cmcb1		; no size, too many pop's
+	ex	de,hl
+	add	hl,bc		; else index to its end+1
+	ld	de,(QRSTOR)
+	add	hl,de		; make the pointer absolute
+	dec	hl
+	ld	b,(hl)		; get saved reg's value
+	dec	hl
+	ld	c,(hl)
+	push	bc		; save it
+	dec	hl
+	ld	d,(hl)		; now get reg's new size
+	dec	hl
+	ld	e,(hl)
+	ex	de,hl
+	call	QADJ		; adjust ref'd Q-reg to that size
+	ld	c,(hl)		; get new size into BC
+	inc	hl
+	ld	b,(hl)
+	inc	hl
+	ex	de,hl
+	ex	(sp),hl		; swap DE with reg's value on stack
+	ex	de,hl
+	ld	(hl),e		; set ref'd Q-reg's new value
+	inc	hl
+	ld	(hl),d
+	pop	de		; restore DE
+	ex	(sp),hl		; swap HL with old aux Q-reg size
+	or	a
+	sbc	hl,bc
+	ex	(sp),hl		; push new aux Q-reg size, restore HL
+	push	bc		; save new ref Q-reg size
+	push	de		; save pointer to Q-reg start
+	ld	a,AUXQRG	; get aux Q-reg # again
+	call	QREF0		;  and sum it up now
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)
+	ex	de,hl
+	add	hl,bc		; index to its end+1
+	ld	bc,(QRSTOR)
+	add	hl,bc		; make pointer absolute
+	pop	de		; restore pointer to ref'd Q-reg start
+	ex	de,hl
+	add	hl,bc		; make ref'd Q-reg ptr abs also
+	ex	de,hl
+	ld	bc,-4
+	add	hl,bc		; back over saved value/size
+	ex	de,hl
+	pop	bc
+cmcb2:	ld	a,b
+	or	c		; more data?
+	jr	z,cmcb3		; no, almost done
+	dec	de
+	ld	a,(de)
+	ld	(hl),a		; yes, move 1 data byte
+	inc	hl
+	dec	bc
+	jr	cmcb2		;  and loop...
+
+cmcb3:	pop	hl		; get new aux Q-reg size
+	ld	de,-4
+	add	hl,de		;  correcting for the fudge
+	; fall thru		; adjust it (down) and exit
+
+SUBTTL	Q-Register size adjust routine
+; Input:
+;   HL = new size of Q-register in "QNMBR"
+; Returns:
+;   HL = pointer to new Q-reg size
+;   DE = offset to this Q-reg
+
+QADJ:	push	hl		; save the new Q-reg size
+	call	QSUMY		;  and sum current Q-reg offset
+	push	hl
+	pop	iy		; copy Q-reg size pointer
+	ld	c,(hl)		; get old size
+	inc	hl
+	ld	b,(hl)
+	ex	de,hl		; get offset to base of Q-reg into HL
+	add	hl,bc		; add current size to get current end
+	ex	de,hl		; result back in DE
+	pop	hl		; restore the new Q-reg size
+	push	hl
+	or	a
+	sbc	hl,bc		; compute size change (new - old)
+	jr	c,qa2		; new < old
+	jr	z,qa3		; new = old
+	ld	bc,(QZ)		; new > old; get end of all Q-regs
+	add	hl,bc		; add size change to get new QZ
+	call	SIZEQR		; check out the size
+	jr	nc,emov		; we can't do it
+	ld	(QZ),hl		; set new total Q-reg size (dst end)
+	ex	de,hl		; new QZ in DE
+	ex	(sp),hl
+	ld	(iy),l		; set new Q-reg size
+	ld	(iy+1),h
+	pop	hl
+	push	bc		; old QZ
+	push	hl		; src start
+	pop	bc		; src start
+	pop	hl		; old QZ
+	push	hl
+	or	a
+	sbc	hl,bc		; length of block to move
+	ld	c,l
+	ld	b,h
+	pop	hl		; src end = old QZ
+	push	bc
+	ld	bc,(QRSTOR)	; get Q-reg area pointer
+	add	hl,bc		; make pointers absolute
+	ex	de,hl
+	add	hl,bc
+	ex	de,hl
+	pop	bc
+	dec	hl
+	dec	de
+	ld	a,b
+	or	c
+	jr	z,qa1
+	lddr			; expand the Q-regs
+	jr	qa1
+
+qa3:	pop	hl
+qa1:	ld	a,(QCMND)	; get command Q-reg number
+	ld	hl,QSUMY
+	push	hl		; set for command setup just in case
+SETCMD:	ld	(QCMND),a	; set command Q-reg number
+	call	QSUMX		;  and sum up for that register
+	ld	(QBASE),de	; store the base offset
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)
+	dec	hl
+	ld	(QLENGT),bc	; and the length
+	ret			; then exit
+
+qa2:	ld	c,l
+	ld	b,h
+	pop	hl
+	ld	(iy),l		; set new Q-reg size
+	ld	(iy+1),h
+	ld	hl,(QZ)
+	add	hl,bc		; lower the total Q-reg size
+	ld	(QZ),hl
+	push	hl
+	ld	l,e		; old end of Q-reg
+	ld	h,d		; is src
+	ex	de,hl
+	add	hl,bc		; compute new end of Q-reg
+	ex	de,hl		; this is dst
+	ex	(sp),hl
+	or	a
+	sbc	hl,de		; move length = new QZ - new Q-reg end
+	ex	(sp),hl
+	ld	bc,(QRSTOR)	; get Q-reg area pointer
+	add	hl,bc		; make pointers absolute
+	ex	de,hl
+	add	hl,bc
+	ex	de,hl
+	pop	bc
+	ld	a,b
+	or	c
+	jr	z,qa1
+	ldir			; shrink the Q-regs
+	jr	qa1		; all done
+
+emov:	ERROR	MEM,<"Memory overflow">
+
+CMDCHR	<'M'>			; "M" is the Macro command
+	call	QREF		; reference the macro Q-register
+	ld	a,(QNMBR)
+	push	af		; and save its Q-reg number
+	cp	LCLQRG		; is ref'd Q-register a local Q-reg?
+	jr	c,cmm1		; nope
+	ld	a,-1
+	ld	(CLNF),a	; yep, fake a colon to keep locals
+cmm1:	ld	a,(CLNF)
+	ld	l,a
+	rla
+	sbc	a,a
+	ld	h,a
+	ld	(LCLSIZ),hl	; colon modified macro command?
+	jp	m,cmm5		; yes, leave local Q-regs alone...
+	ld	c,0		; clear flag saying local values exist
+	ld	de,0		; and clear out the total local size
+	ld	hl,QARRAY+(LCLQRG-1)*4 ; get pointer to local Q-regs
+	ld	b,NUMQRG	; set number of locals to look at
+cmm2:	ld	a,(hl)
+	add	e		; accumulate the total local size
+	ld	e,a
+	inc	hl
+	ld	a,(hl)
+	adc	a,d
+	ld	d,a
+	inc	hl
+	ld	a,(hl)
+	or	c		; save needed if any local value
+	ld	c,a
+	inc	hl
+	ld	a,(hl)
+	or	c
+	ld	c,a
+	inc	hl
+	djnz	cmm2		; loop...
+	ld	(LCLSIZ),de	; store local size
+	ld	a,d
+	or	e
+	or	c		; do we really need a local save?
+	jr	z,cmm4		; nope
+	ld	bc,NUMQRG*4	; set 2 wd/saved Q-reg for size inc
+	ex	de,hl
+	add	hl,bc		; and also update the total saved size
+	ld	(LCLSIZ),hl
+	ex	de,hl
+	dec	hl
+	dec	hl
+	dec	hl
+	ld	a,(hl)
+	dec	hl
+	ld	l,(hl)
+	ld	h,a
+	add	hl,bc		; set new size for last local
+	ld	a,LCLQRG+(NUMQRG-1)
+	ld	(QNMBR),a	; set the last local Q-reg number
+	call	QADJ		; go adjust last local to save area
+	ld	a,(hl)
+	add	e		; point just beyond the save area
+	ld	e,a
+	inc	hl
+	ld	a,(hl)
+	adc	a,d
+	ld	d,a
+	inc	hl
+	ex	de,hl
+	ld	bc,(QRSTOR)	;  and make the pointer absolute
+	add	hl,bc
+	ex	de,hl
+	inc	hl		; skip last local's value for looping
+	inc	hl
+	ld	b,NUMQRG*2	; set number of local words to save
+cmm3:	dec	hl
+	dec	de
+	ld	a,(hl)
+	ld	(de),a		; save the MSB of local's size/value
+	ld	(hl),0
+	dec	hl
+	dec	de
+	ld	a,(hl)
+	ld	(de),a		; and the LSB
+	ld	(hl),0		;  then zap its size/value to nothing
+	djnz	cmm3		; loop...
+cmm4:	ld	hl,(QARRAY+(AULQRG-1)*4)
+	ld	de,(LCLSIZ)
+	add	hl,de		; add save size to the aux
+	ld	(QARRAY+(AULQRG-1)*4),hl
+	ld	a,h
+	or	l
+	jr	nz,cmm5		; either prior reals or this is real
+	ld	hl,(QARRAY+(AULQRG-1)*4+2)
+	inc	hl		; else count initial unreal saves
+	ld	(QARRAY+(AULQRG-1)*4+2),hl
+cmm5:	xor	a
+	ld	(CLNF),a	; ensure that the colon flag is off
+	ld	hl,SCANP
+	ld	bc,9		; SCANP,MPDL,QCMND,LCLSIZ,ITRST
+	call	.PUSH		; now push all old data
+	ld	(MPDL),de	; save PDL at macro's start
+	ld	hl,0
+	ld	(SCANP),hl	; start macro off at relative 0
+	ld	(ITRST),hl	; not into any iteration yet
+	pop	af		; this is Q-reg with the macro in it
+	jp	SETCMD		; go off and start the macro
+
+SUBTTL	Local Q-Register handling subroutines
+
+cl1:	ld	hl,(QARRAY+(AULQRG-1)*4+2)
+	ld	a,h
+	or	l		; any unreal local save to restore?
+	ret	z		; nope, exit
+	call	pl4		; yep, zap the current locals
+CLNLCL:	ld	hl,(QARRAY+(AULQRG-1)*4)
+	ld	a,h
+	or	l		; any local save to restore?
+	jr	z,cl1		; nope, go check for unreal saves
+	ld	hl,CLNLCL
+	push	hl		; yep, come back to check again...
+cl2:	call	pl4		; clear current locals before the pop
+	ld	a,AULQRG	; set the local aux Q-reg number
+	call	QREF0		;  and reference it
+	push	hl		; save pointer to aux's size
+	pop	ix		;  into IX
+	ld	a,(hl)
+	add	a,e		; point just beyond the save area
+	ld	e,a
+	inc	hl
+	ld	a,(hl)
+	adc	a,d
+	ld	d,a
+	inc	hl
+	ld	bc,(QRSTOR)
+	ex	de,hl
+	add	hl,bc		; and make the pointer absolute
+	ld	bc,NUMQRG*4
+	or	a
+	sbc	hl,bc		; then absolute to save area start
+	inc	de		; skip unreal count for the loop below
+	inc	de
+	ld	b,NUMQRG	; set number of local Q-regs to restore
+cl3:	push	bc
+	ldi			; restore the LSB of local's size
+	ldi			;  and the MSB
+	dec	hl
+	dec	hl
+	ld	a,(ix)
+	sub	(hl)		; remove that size from the local aux
+	ld	(ix),a
+	inc	hl
+	ld	a,(ix+1)
+	sbc	a,(hl)
+	ld	(ix+1),a
+	inc	hl
+	ldi			; restore the LSB of local's value
+	ldi			;  and the MSB
+	pop	bc
+	djnz	cl3		; loop
+	ex	de,hl
+	dec	hl
+	dec	hl
+	dec	hl
+	ld	d,(hl)		; get size of last local
+	dec	hl
+	ld	e,(hl)
+	ex	de,hl
+	ld	de,NUMQRG*4	; remove the 2 wds/saved Q-reg
+	or	a
+	sbc	hl,de
+	ld	a,LCLQRG+(NUMQRG-1)
+	ld	(QNMBR),a	; set the last local Q-reg number
+	jp	QADJ		; adjust last local to purge save area
+
+POPLCL:	ld	hl,(LCLSIZ)	; should we pop a local Q-reg save?
+	ld	a,h
+	or	a
+	ret	m		; nope, and leave current locals alone
+	or	l
+	jr	nz,cl2		; yep, go do a local clear then pop
+pl4:	ld	hl,(QARRAY+(AULQRG-1)*4)
+	ld	a,h
+	or	l		; nope, set null, but is this unreal?
+	jr	nz,pl5		; can't be unreal if more real is left
+	ld	hl,(QARRAY+((AULQRG-1)*4)+2)
+	dec	hl		; else uncount initial unreal saves
+	ld	(QARRAY+((AULQRG-1)*4)+2),hl
+pl5:	ld	de,0		; clear out current total local size
+	ld	hl,QARRAY+(LCLQRG+NUMQRG-1)*4 ; get pointer beyond locals
+	ld	b,NUMQRG	; set number of locals to look at
+pl6:	xor	a
+	dec	hl
+	ld	(hl),a		; clear out any local value
+	dec	hl
+	ld	(hl),a
+	dec	hl
+	dec	hl
+	ld	a,(hl)
+	add	e
+	ld	e,a		; accumulate the total local size
+	ld	(hl),0		;  then zap all sizes to nothing
+	inc	hl
+	ld	a,(hl)
+	adc	a,d
+	ld	d,a
+	ld	(hl),0
+	dec	hl
+	djnz	pl6		; loop
+	ld	(hl),e		; set the total size into first local
+	inc	hl
+	ld	(hl),d
+	ld	a,d
+	or	e
+	ret	z		; zero, so nothing to purge
+	ld	a,LCLQRG
+	ld	(QNMBR),a	; set the first local level Q-reg
+	ld	hl,0		; we want to purge away all old data
+	jp	QADJ		; go adjust the first local to zero...
+
+GETXTP:	ld	de,(P)		; get .
+	ld	hl,(ZZ)
+	call	CPDEHL		; too far?
+	ret	nc		; yes (CY clear)
+	ld	hl,(TXSTOR)
+	add	hl,de		; no, make absolute
+	ld	a,(hl)		;  and get character
+	scf			; OK (CY set)
+	ret			; exit
+
+SUBTTL	General subroutines
+
+.PUSH:	ld	de,(PCNT)	; have paren's been pushed?
+	ld	a,d
+	or	e
+	jr	nz,emrp		; yes, error
+.PUSHP:	push	hl		; push src
+	ld	hl,(PDL)	; get the push-down pointer
+	push	hl
+	add	hl,bc
+	ld	de,SCHBUF
+	call	CPDEHL		; overflow?
+	jr	c,epdov		; yes, error
+	pop	de		; dst is PDL
+	pop	hl		; pop src
+	ldir			; push items
+	ld	(PDL),de	; update the push-down pointer
+	ret
+
+.POP:	add	hl,bc		; point to dst end
+	ex	de,hl		; dst in DE
+	ld	hl,(PDL)	; src is the push-down pointer
+	dec	de
+	dec	hl
+	lddr			; pop items
+	inc	hl
+	ld	(PDL),hl	; update the push-down pointer
+	ret
+
+epdov:	ERROR	PDO,<"Push-down list overflow">
+
+emrp:	ERROR	MRP,<"Missing )">
+
+QSKP:	call	QCHK		; check for a quote character
+	ld	hl,(SCANP)
+	ld	(OSCANP),hl	;  and save SCANP
+QSKPE:	call	SCNQST		; scan checking the quote character
+	jr	nz,QSKPE	; not a match, continue scanning
+	ret			; exit
+
+BZCHK:	ld	de,(ZZ)
+	call	CPDEHL		; too big?
+	ret	nc		; nope
+	ERROR	POP,<"Pointer off page">
+
+gn1:	ld	hl,1		; pretend we saw a one
+	call	NCOM		;  and compute on it
+GETN:	ld	de,(N)		; get the number
+	ld	hl,NFLG
+	inc	(hl)		; really there?
+	ex	de,hl
+	jr	nz,gn1		; nope
+	ret			; yes
+
+QSKIP:	call	QSKP		; skip the quoted string
+	call	IREST		; then restore Escape as the quote
+	ld	de,(OSCANP)	; get original scan pointer
+	ld	hl,(SCANP)	; get ending (the quote) pointer
+	dec	hl		; back up over the quote
+	or	a
+	sbc	hl,de		; and find the string's length
+	ret			; exit with Z/NZ flag as indication
+
+CHKCLN:	xor	a
+	ld	(NFLG),a	; clear the number flag
+CHKCLO:	ld	a,(CLNF)	; is colon modifier pending?
+	or	a
+	jp	p,cc1		; no
+	ld	hl,-1		; yes, set up result
+	call	NCOM		;  as a -1
+cc1:	xor	a
+	ld	(CLNF),a	; now turn off pending colon
+	ret			;  and exit
+
+SCNUPP:	call	SCAN		; scan first
+UPPERC:	cp	'a'		; already OK?
+	ret	c		; yes
+	cp	'z'+1		; might be...
+	ret	nc		; it is, just exit
+	res	5,a		; else make lower case into upper case
+	ret			; now exit
+
+SCNCTL:	pop	hl
+	ex	(sp),hl		; pop one stack item
+	call	SCAN		; scan a character
+MAKCTL:	call	UPPERC		; force character to upper case
+	cp	'@'		; is character "@" or greater?
+	jr	c,eiuc		; nope, an error
+	cp	'_'+1		; is character "_" or less?
+	jr	nc,eiuc		; nope, an error also
+	res	6,a		; it's "@" through "_", make a control
+	ret			;  and exit
+
+eiuc:	ERROR	IUC,<"Illegal ^ character">
+
+SCNQST:	call	SCAN		; scan a character
+	ld	hl,QUOTE
+	cp	(hl)		; set flags against matching the quote
+	ret			;  and exit with Z flag set on match
+
+SUBTTL	Sort
+; Invoked via ".SORT" macro
+; A = character to sort
+
+SORTC:	ld	bc,(N)		; get argument
+SORTZ:	ld	de,0		; set up for the "add" chain
+SORTS:	push	de
+	push	bc
+	call	SCNUPP		; get character to sort on
+	pop	bc
+	pop	de
+SORT:	ex	(sp),hl
+	push	de
+	push	bc
+	ld	e,(hl)		; get table address
+	inc	hl
+	ld	d,(hl)
+	inc	hl
+	ex	de,hl
+	push	hl
+	dec	hl
+	ld	c,(hl)		; get table length
+	ld	b,0
+	dec	hl
+	cpdr			; got a match?
+	pop	hl
+	jr	nz,sort1	; no, return
+	add	hl,bc		; yes, index into address table
+	add	hl,bc
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	ex	de,hl		; discard old return address, set routine address
+	pop	bc
+	pop	de
+	inc	sp		; discard old HL
+	inc	sp
+	jp	(hl)		; jump to routine
+
+sort1:	ex	de,hl
+	pop	bc
+	pop	de
+	ex	(sp),hl
+	ret
+
+TERMS:	cp	FF+1		; terminator test
+	ret	nc		; too big, return CY=0
+tlf:	cp	LF		; set CY on low range
+	ccf
+	ret			; now exit
+
+NUMER:	cp	'9'+1		; numeric test
+	ret	nc		; return CY clear if high
+	cp	'0'		; set CY on low range
+	ccf
+	ret			; now exit
+
+SYMCHR:	cp	'.'		; .?
+	scf
+	ret	z		; yes, return CY=1
+	cp	'$'		; $?
+	scf
+	ret	z		; yes, return CY=1
+	push	hl
+	ld	hl,SYMSPC
+	cp	(hl)		; other special?
+	pop	hl
+	jr	z,tlf		; yes (LF > 0) or (LF < special)
+ALPHAN:	call	NUMER		; check for numeric first
+	ret	c		; exit if so
+ALPHA:	call	UPPERC		; force lower case into upper case
+ALPHAU:	cp	'Z'+1		; alphabetic test
+	ret	nc		; return CY=0 if too high
+	cp	'A'		; set CY on low range
+	ccf
+	ret			; now exit
+
+ALPHAL:	sub	20h		; make lower case into upper case
+	jr	ALPHAU		;  then go check for upper case
+
+TSTNXT:	ld	de,(SCANP)	; get command pointer
+	ld	hl,(QLENGT)
+	call	CPDEHL		; end of command?
+	ret	nc		; yes, so exit (CY=0)
+	ld	hl,(QBASE)
+	add	hl,de		; no, add command offset
+	ld	de,(QRSTOR)
+	add	hl,de		;  and make absolute
+	ld	a,(hl)		; fetch character
+	call	UPPERC		;  and make upper case
+	cp	c		; matches argument?
+	jr	z,tst1
+	or	a		; no, exit (CY=0)
+	ret
+tst1:	ld	hl,(SCANP)
+	inc	hl		; yes, bump pointer
+	ld	(SCANP),hl
+	call	TRACE		; trace the character
+	scf			; indicate found (CY=1)
+	ret			;  and exit
+
+CRLFNO:	call	NOCTLO		; cancel any ^O
+CRLF:	ld	a,CR		; now set carriage return
+	call	TYPE		;  and type it
+	ld	a,LF		; now set line feed
+	jp	TYPE		;  and type it
+
+NLINES:	ld	hl,CFLG
+	inc	(hl)		; was there a comma?
+	jr	z,nlin1		; yes
+	ld	(hl),0		; no, clear the flag
+	ld	hl,(P)
+	ld	(M),hl		; save . in "m"
+	call	.VVV.N		;  and move . forward "n" lines
+	ld	hl,(P)
+	ld	(N),hl		; "n" is the new .
+	ld	hl,(M)
+	ld	(P),hl		; restore the original .
+nlin1:	xor	a
+	ld	(NFLG),a	; use up the number
+	ld	hl,(N)		; get n-th character position
+	ld	de,(M)
+	call	CPDEHL		; is it after m-th character?
+	jr	c,nlin2		; yes
+	ld	(N),de		; no, so switch
+	ld	(M),hl		;  n and m
+	ex	de,hl		; now get n-th position again
+nlin2:	call	BZCHK		; in range?
+	ld	de,(M)
+	or	a
+	sbc	hl,de		; find distance between n and m
+	ret			; then exit
+
+CVTSRH:	cp	240q		; do we need to trim this character?
+	ret	nc		; nope
+	and	177q		; yep, so trim it already
+	ret	nz		; it's not the "special next" code
+	ld	a,(de)		; else get the real character
+	inc	de
+CVTSPC:	bit	5,a		; is it special for 000 or 200q?
+	jr	z,cvs1		; nope, it's for 201q-237q
+	cp	177q		; might be...
+	jr	z,cvs1		; nope, it's for 377q
+	and	NOT 40q		; yep, fix up for the 000 or 200
+cvs1:	add	NOT 177q	; restore original special character
+	ret			; exit
+
+GETQRG:	.TSTNXT	'_'		; special case of "_" (search buffer)?
+	ld	hl,SCHBUF
+	jr	c,gq1		; yes
+	.TSTNXT	'*'		; special case of "*"?
+	jr	nc,gq3		; no, normal Q-reg reference
+	ld	hl,FILBUF	; yes, get filename buffer pointer
+gq1:	ld	e,l		; copy the start of data pointer
+	ld	d,h
+gq2:	ld	a,(hl)		; end of data yet?
+	inc	hl
+	or	a
+	jr	nz,gq2		; nope, loop
+	sbc	hl,de		; yep, find size+1 (the null...)
+	dec	hl		;  and, then, the real size
+	ld	c,l
+	ld	b,h
+	;or	a		; CY clear from the 'sbc' above
+	ret			; exit CY clear for "_" or "*"
+
+gq3:	call	QREF		; reference the Q-reg
+	ld	c,(hl)		; pickup size of the Q-reg
+	inc	hl
+	ld	b,(hl)
+	scf			; set CY for normal reference
+	ret			;  and exit
+
+ZEROD:	ld	hl,(N)		; get number
+	ld	a,h
+	or	a
+	jp	p,zd1		; it is +
+	ld	a,(NMRBAS)
+	cp	10		; it is -, but is radix decimal?
+	jr	nz,zd1		; if not decimal, then no sign
+	ld	a,'-'		; if decimal, then signed
+	call	jpix		; output minus sign
+	call	NEGHL		;  and make +
+zd1:	ex	de,hl
+	ld	bc,-1		; push end marker
+	push	bc
+	ld	bc,(NMRBAS)	; get radix
+	ld	b,0
+zd2:	call	DIVD		; now divide
+	push	hl		; save remainder
+	ld	a,d
+	or	e		; more to go?
+	jr	nz,zd2		; yes
+zd3:	pop	hl		; get back a digit
+	ld	a,h
+	or	a		; end marker?
+	ret	m		; yes, return
+	ld	a,l		; else get digit
+	add	a,90h		; convert to ASCII
+	daa
+	adc	a,40h
+	daa
+	call	jpix		; output it
+	jr	zd3		;  and loop
+
+jpix:	jp	(ix)
+
+GETSCH:	ld	hl,SCHBUF	; get search buffer start
+GETSTG:	push	de		; now save the argument
+	push	hl		;  and the starting point
+	push	hl
+	pop	iy
+	call	QCHK		; set up for any quoted string
+gstr1:	xor	a
+	ld	(IFLG),a	; get input from scan
+gstr2:	ld	a,(IFLG)
+	or	a		; where do they come from?
+	jp	nz,gstr9	; a Q-reg if non-zero
+	call	SCNQST		; get a character checking for quote
+	jp	z,gstr15	; end of search string if quote match
+	cp	'^'		; the control character prefix?
+	jr	nz,gstr3	; nope
+	ld	hl,EDIT
+	bit	D0$CTL,(hl)	; yep, but are we allowing it??
+	jr	nz,gstr3	; skip conversion if not allowed
+	call	SCNQST		; get character to make a control char
+	jr	z,eiss		; whoops, it is our quote character
+	call	MAKCTL		; else make character into control char
+gstr3:	ld	c,1		; signal no special modifications
+	cp	'Q'-100q	; Ctrl/Q?
+	jr	z,gstr4		; yes, get next literally
+	cp	'R'-100q	; Ctrl/R?
+	jr	z,gstr4		; yes, get next literally
+	inc	c		; no, signal force lower case
+	cp	'V'-100q	; Ctrl/V?
+	jr	z,gstr4		; yes, next becomes lower case
+	cp	'W'-100q	; Ctrl/W?
+	jr	nz,gstr10	; nope
+	inc	c		; yes, signal force upper case
+gstr4:	call	SCNQST		; get the character to modify
+	jr	z,eiss		; whoops, it is our quote character
+	dec	c		; what should we do with it??
+	jr	z,gstr12	; nothing (Ctrl/Q or Ctrl/R)
+	bit	6,a		; is it really a control character?
+	jr	z,gstr12	; yes, don't alter it
+	set	5,a		; force into lower case
+	dec	c
+	jr	z,gstr12	; lower case it is (Ctrl/V)
+	res	5,a		; else force upper case (Ctrl/W)
+	jr	gstr12		;  then store it in search buffer
+
+eiss:	ld	(iy),0		; ensure a marked end...
+	ERROR	ISS,<"Illegal search string">
+
+gstr5:	ld	a,(IFLG)
+	or	a		; ^E - are we in Q-reg fetch?
+	jr	nz,gstr11	; yes, use as normal ^E
+	.TSTNXT	'U'		; no, is it Q-reg value?
+	jr	nc,gstr8	; nope
+	push	hl
+	call	QREFVL		; yep, reference the Q-reg for value
+	dec	hl
+	dec	hl
+	ld	a,(hl)		; get Q-reg's value as a byte
+	pop	hl
+	or	a
+	jp	p,gstr12	; just go store it unless negative
+gstr6:	cp	240q		; is it one of the C1 controls?
+	jr	c,gstr7		; yes, we must store it specially
+	cp	-1		; would it look like the terminator?
+	jr	nz,gstr12	; nope, just go store it as is
+gstr7:	and	7Fh		; trim the "negative" bit from value
+	jr	nz,gstr14	; just go store specially if wasn't 200q
+	ld	a,40q		; indicate a 200q with this code
+	jr	gstr14		;  and go store it specially
+
+gstr8:	.TSTNXT	'Q'		; is it Q-reg fetch?
+	ld	a,'E'-100q+200q	; restore character as Ctrl/E
+	jr	nc,gstr12	; not Q, enter Ctrl/E as special
+	call	GETQRG		; Q, so find Q-reg or "_" or "*"
+	pop	hl
+	dec	hl		; always something stored if Q-reg
+	push	hl
+	jr	nc,gstr9	; "_" or "*", all set
+	ld	hl,(QRSTOR)
+	add	hl,de		; Q-reg, find the absolute start
+	ex	de,hl
+	ld	a,-1
+	ld	(IFLG),a	; set input from Q-reg flag
+gstr9:	ld	a,b
+	or	c		; anything left in Q-reg?
+	jp	z,gstr1		; no, go clear flag
+	dec	bc
+	ld	a,(de)		; yes, get a byte
+	inc	de
+	or	a
+	jp	m,gstr6		; handle it specially if negative
+gstr10:	cp	'E'-100q	; Ctrl/E?
+	jr	z,gstr5		; yes
+	cp	'N'-100q	; Ctrl/N?
+	jr	z,gstr11	; yes, that is special
+	cp	'S'-100q	; Ctrl/S?
+	jr	z,gstr11	; yes, that is special
+	cp	'X'-100q	; Ctrl/X?
+	jr	nz,gstr12	; nope, so normal search character
+gstr11:	set	7,a		; flag the special characters
+gstr12:	ld	(iy),a		; store in search buffer
+	inc	iy
+	or	a
+	jr	z,gstr13	; go process null specially
+	ld	a,(iy+1)
+	inc	a		; more room?
+	jp	nz,gstr2	; yes, so continue
+estl:	ld	(iy),0		; no, ensure a marked end...
+	ERROR	STL,<"String too long">
+
+gstr13:	ld	a,240q		; indicate a null with this code
+	dec	hl		;  and back up the buffer pointer
+gstr14:	ld	(iy),200q	; store the special "special next" code
+	inc	iy
+	push	af
+	ld	a,(iy+1)
+	inc	a		; more room left?
+	jr	z,estl		; nope, string is too long
+	pop	af
+	jr	gstr12		; yep, go store the special
+
+gstr15:	push	iy
+	pop	de
+	pop	hl
+	call	CPDEHL		; did we store anything?
+	jr	z,gstr16	; nope, use previous string
+	ld	(iy),0		; yep, ensure a marked end
+gstr16:	ex	de,hl
+	pop	de		; restore the argument
+	ret			; exit
+
+SEARCB:	ld	de,(M)		; get start of search boundary (m)
+	ld	hl,CFLG
+	inc	(hl)		; is it real?
+	jr	z,sch1		; yes
+	ld	(hl),0		; no, clear comma flag
+	call	.QQQ.Q		; calculate "n^Q" for end boundary
+	ld	hl,(P)		; get start boundary (.)
+	ld	de,(N)
+	add	hl,de		;  and form end boundary (.+(n^Q))
+	ex	de,hl
+sch1:	ex	de,hl
+	call	BZCHK		; check start for within range
+	push	hl		;  then save start
+	call	GETN		; get end of search boundary (n)
+	call	BZCHK		; check end of within range
+	ex	de,hl
+	call	GETSCH		; now build the search argument
+	ex	de,hl
+	pop	de		; restore start
+	push	hl		; save end-of-text
+	or	a
+	sbc	hl,de
+	ld	(SDELTA),hl	; find allowed delta-dot (end-start)
+	ld	hl,0FF00h
+	ld	(SRESUL),hl	; set failure return value (0FF00h)
+	ld	bc,1		; guess at forwards, hit counter is +1
+	pop	hl		; restore end-of-text
+	ex	de,hl		; HL = start, DE = end
+	jp	p,sch6		; it's forwards (end-start >= 0), all set
+	ld	e,l		; it's backwards, set real end-of-text
+	ld	d,h
+	ld	bc,-1		;  and hit counter is -1
+	ld	hl,(SDELTA)
+	call	NEGHL		;   and make delta-dot positive
+	inc	hl		;    and with correct correction
+	ld	(SDELTA),hl
+	jr	sch6		; now all set
+
+SEARCH:	ld	hl,0
+	ld	(SRESUL),hl	; set failure return value (0)
+	ld	hl,(M)		; get (trial) dot movement bound
+	ld	a,h
+	or	a
+	jp	p,sch2		; ensure the bound limit
+	call	NEGHL		;  is positive
+sch2:	ex	de,hl		; save delta-dot in DE
+	ld	hl,CFLG
+	inc	(hl)		; really a bounded search?
+	jr	z,sch3		; yes, bound all set up
+	ld	(hl),0		; no, clear the comma flag
+	ld	de,0		; set infinite (65536) bound limit
+	ld	a,(CLNF)
+	cp	-2		; old style 'no move' search??
+	jr	nz,sch4		; nope
+	inc	de		; yep, set bound for no movement
+sch3:	ld	hl,0FF00h
+	ld	(SRESUL),hl	; set failure return value (0FF00h)
+sch4:	ld	(SDELTA),de
+	call	GETN		; get the hit number
+	push	hl
+	call	GETSCH		; now build the search argument
+	pop	bc
+	jr	nz,sch5		; non-zero argument, so proceed
+	ERROR	ISA,<"Illegal search arg">
+
+.SURCH:	ld	hl,0
+	ld	(SRESUL),hl	; set failure return value (0)
+	ld	(SDELTA),hl	; allow infinite (65536) dot movements
+sch5:	ld	hl,(P)		; get starting point
+	ld	de,(ZZ)		;  and ending point
+sch6:	push	bc
+	ld	bc,(TXSTOR)
+	add	hl,bc		; make start absolute
+	ld	(SSTART),hl
+	ex	de,hl
+	add	hl,bc		;  and end absolute
+	ld	(SEND),hl
+	ld	hl,1
+	ld	(SDIR),hl	; guess at forwards movement (+1)
+	pop	hl
+	ld	(HITCNT),hl	; save hit counter
+	ld	a,h
+	or	a		; check its sign
+	jp	p,sch7		; positive, move . by +1 each failure
+	ex	de,hl
+	ld	hl,-1
+	ld	(SDIR),hl	; negative, move . by -1 each failure
+	ld	hl,SRESUL+1
+	scf
+	rr	(hl)		; indicate no paging desired
+	ex	de,hl
+	call	NEGHL		; now get a positive hit counter
+	ld	(HITCNT),hl
+sch7:	ld	hl,0
+	ld	(LSCHSZ),hl	; set last string size to 0
+sch8:	ld	hl,(SSTART)	; get starting point
+	ld	de,SCHBUF	;  and search string start
+	ld	a,-1
+	ld	(MMODE),a	; set Ctrl/N indicator initially
+.SUR.N:	ld	a,(MMODE)
+	inc	a		; failure, but reverse sense?
+	ld	(MMODE),a
+	jr	nz,sch11	; OK, a real failure
+.SUR.C:	ld	bc,(SEND)
+	call	CPHLBC		; end of text?
+	jr	c,sch10		; nope
+	ld	a,(de)		; yep,
+	or	a		;  but does it match end of string?
+	jr	z,sch14		; yes, so all done (found)
+	ld	a,(SDIR+1)
+	or	a		; no, searching backwards??
+	jp	m,sch11		; if backwards then move . if possible
+sch9:	push	hl
+	ld	hl,SRESUL+1
+	sra	(hl)		; is this a bounded search?
+	pop	hl
+	jp	c,sch16		; yes, so keep .
+	push	hl
+	ld	hl,EDIT
+	bit	D0$SRH,(hl)	; reset . on search failure?
+	pop	hl
+	jp	nz,sch16	; nope, so don't
+	ld	hl,0		; yep, so .=0
+	jp	sch15		;  and exit
+
+sch10:	ld	a,(de)		; get a string character
+	inc	de
+	or	a
+	jp	m,.SUR.S	; parity bit means special
+	jr	z,sch14		; null means end of string
+.SUR.M:	cp	(hl)		; match?
+	inc	hl
+	jp	nz,sch17	; no, might be a failure
+.SUR.Y:	ld	a,(MMODE)
+	inc	a		; success, but reverse sense?
+	ld	(MMODE),a
+	jr	nz,.SUR.C	; OK, so continue
+sch11:	ld	de,-(1+1)	; set movement amount to one
+sch12:	inc	de		; are we done moving dot yet?
+	ld	a,d
+	or	e
+	jr	z,sch8		; yep, keep searching
+	ld	bc,(SDIR)
+	ld	hl,(SSTART)
+	add	hl,bc		; nope, move . one position
+	ld	(SSTART),hl
+	ld	bc,(SDELTA)
+	dec	bc		; allowed to move dot this far?
+	ld	(SDELTA),bc
+	ld	a,b
+	or	c
+	jr	z,sch9		; nope, end this search
+	ld	bc,(TXSTOR)
+	call	CPHLBC		; is . too small now??
+	jr	nc,sch12	; . is OK, check for another movement
+	jr	sch9		; . is too small, search fails
+
+sch13:	ld	hl,EDIT
+	bit	D0$INC,(hl)	; always move . by only one?
+	jr	z,sch12		; nope
+	jr	sch11		; yep, go force movement amount to one
+
+sch14:	push	hl
+	ex	de,hl
+	ld	hl,(SSTART)
+	ld	(PST),hl	; save (abs) starting position
+	or	a
+	sbc	hl,de		; get start-end = -length
+	dec	hl		;  -1
+	ex	de,hl
+	ld	hl,(HITCNT)
+	dec	hl		; search another time??
+	ld	(HITCNT),hl
+	ld	a,h
+	or	l
+	pop	hl
+	jr	nz,sch13	; yes, so go move . and search again
+	inc	de
+	ld	(LSCHSZ),de	; no, done, store -length
+	ld	bc,(TXSTOR)
+	or	a
+	sbc	hl,bc		; make ending . relative
+	ex	de,hl
+	ld	hl,(PST)
+	or	a
+	sbc	hl,bc		; make starting . relative
+	ld	(PST),hl
+	ld	hl,-1
+	ld	(SRESUL),hl	; indicate success (-1)
+	ex	de,hl
+sch15:	ld	(P),hl		; set . correctly
+sch16:	ld	bc,(HITCNT)	; get the hit counter
+	ld	hl,(SRESUL)	; get return indicator
+	ld	a,h
+	or	a		; set flags
+	ret			;  and exit
+
+sch17:	push	hl
+	ld	hl,(SFLG)	; exact mode searches?
+	ld	a,h
+	or	l
+	pop	hl
+	jp	nz,.SUR.N	; yes, so a real failure
+	call	sch18		; go convert the pattern character
+	ld	b,a		;  and save it
+	dec	hl
+	ld	a,(hl)		; get the text buffer character
+	inc	hl
+	call	sch18		; go convert the text buffer character
+	cp	b		; do they really match?
+	jp	z,.SUR.Y	; yes, success
+	jp	.SUR.N		; no, a real failure
+
+sch18:	bit	6,a		; case alterable (100-177, 300-377)?
+	ret	z		; nope
+	res	5,a		; yep, upper case it (100-137, 300-337)
+	or	a
+	ret	p		; it's not in G1 range (300-337)
+	push	hl
+	ld	hl,GENSRH+100q
+	call	ADDHLA
+	ld	a,(hl)		; else remove the diacritical
+	pop	hl
+	ret			; exit
+
+.SUR.S:	cp	240q		; is it possibly one of our specials?
+	jp	nc,.SUR.M	; nope, just go match on it
+	cp	'S'-100q+200q	; was special Ctrl/S?
+	jr	z,sur6		; yes (it is Ctrl/S)
+	jr	nc,sur2		; no (it is Ctrl/X)
+	cp	'E'-100q+200q	; no, is it Ctrl/E?
+	jr	z,sur8		; yes (it is Ctrl/E)
+	jr	nc,sur3		; no (it is Ctrl/N)
+	ld	a,(de)		; else get the real match character
+	inc	de
+	call	CVTSPC		;  and get it correctly converted
+	jp	.SUR.M		; go check for a match
+
+sur2:	inc	hl		; Ctrl/X is any match
+	jp	.SUR.Y		; indicate success
+
+sur3:	ld	a,-1
+	ld	(MMODE),a	; set reverse flag
+	jp	.SUR.C		;  and continue
+
+sur4:	ld	a,(hl)		; get the dispatch address
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ex	(sp),hl
+	ld	a,(hl)		; get a text chatacter
+	inc	hl
+	ret			; go test character
+sur5:	jp	c,.SUR.Y	; made it
+	jp	.SUR.N		; no go
+
+sur6:	ld	a,(hl)		; get a text character
+	inc	hl
+	call	ALPHAN		; alphanumeric?
+sur7:	jp	nc,.SUR.Y	; no, so OK
+	jp	.SUR.N		; yes, so no
+
+sur8:	ld	a,(de)		; get the Ctrl/E modifier character
+	inc	de
+	call	UPPERC		; and force it to upper case
+	cp	'S'
+	jr	z,sur11		; ^ES matches non-null space/TAB
+	cp	'X'
+	jr	z,sur2		; ^EX matches anything
+	cp	'G'
+	jp	z,sur18		; ^EG does Q-reg matching
+	cp	'B'
+	jr	z,sur6		; ^EB matches separators
+	push	hl
+	ld	hl,sur5
+	ex	(sp),hl		; push return address
+	ld	b,a		; save ^E character
+	push	hl
+	ld	hl,CETBL	; get the character table pointer
+sur9:	ld	a,(hl)
+	inc	hl
+	or	a		; end of table?
+	jr	z,sur10		; yes
+	cp	b		; character match table?
+	jr	z,sur4		; yes, we have a match, go dispatch
+	inc	hl		; no, skip the dispatch address
+	inc	hl
+	jr	sur9		; and keep checking
+sur10:	pop	hl		; not in table
+	inc	sp
+	inc	sp
+	dec	de		; point back again
+	ld	a,'E'-100q	;  and restore the Ctrl/E
+	jp	.SUR.M		; now try for a Ctrl/E match
+
+sur11:	push	hl		; save pointer to text
+sur12:	ld	bc,(SEND)
+	call	CPHLBC		; end of text?
+	jr	nc,sur13	; yes, quit
+	ld	a,(hl)		; no, get character
+	inc	hl
+	cp	SPACE		; space?
+	jr	z,sur12		; yes
+	cp	TAB		; TAB?
+	jr	z,sur12		; yes
+	dec	hl		; neither, correct test pointer
+sur13:	ld	a,(SDIR+1)
+	or	a		; is this a backwards search?
+	jp	p,sur17		; nope, backing up would be wrong
+	pop	bc
+	push	bc
+	call	CPHLBC		; yep, did we find a non-null sequence?
+	jr	z,sur17		; nothing found, just go quit
+
+	push	hl
+	push	de
+	ld	hl,(SSTART)
+	call	CPHLBC		; non-null, was the Ctrl/E-s the first?
+	jr	nz,sur17a	; not first, can't backup
+	ld	hl,(SSTART)
+sur14:	ld	de,(TXSTOR)
+	call	CPDEHL		; is . at beginning of text?
+	jr	nc,sur17a	; yes, can't back up from here
+	dec	hl
+	ld	a,(hl)
+	cp	SPACE		; check for a space
+	jr	z,sur15		; it's a space
+	cp	TAB		; is it a TAB instead?
+	jr	nz,sur16	; not a TAB, time to quit
+sur15:	ld	de,(SDELTA)
+	dec	de		; allowed to back up?
+	ld	a,d
+	or	e
+	jr	z,sur16		; no, exit loop
+	ld	(SDELTA),de
+	jr	sur14		; yes, loop
+sur16:	inc	hl		; correct . pointer
+sur17a:	ld	(SSTART),hl
+	pop	de
+	pop	hl
+
+sur17:	pop	bc
+	call	CPBCHL		; check for non-null
+	jp	c,sur5		; non-null, continue
+	inc	hl		; null, skip something
+	jp	sur5		;  and continue
+
+sur18:	ld	a,(de)		; get Q-reg name character
+	cp	'.'		; local to macro level Q-register?
+	jr	nz,sur19	; nope
+	inc	de
+	ld	a,(de)		; yep, get the real name character
+	dec	de
+sur19:	call	ALPHAN		; is it legal?
+	jr	nc,sur10	; not legal group reference
+	push	bc
+	ld	c,0		; guess at a normal reference
+	ld	a,(de)
+	inc	de
+	cp	'.'		; is it a local level reference?
+	jr	nz,sur20	; nope
+	inc	de		; yep, skip one more character
+	ld	c,LCLQRG	; flag as such with the offset
+sur20:	ld	b,(hl)		; get the character to match
+	inc	hl
+	push	hl		; save regs
+	push	de
+	push	bc		; save character to match
+	call	QREF1		; reference Q-reg by character
+	ld	a,(hl)		; get the Q-register's size
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ex	de,hl		; into DE
+	ld	bc,(QRSTOR)
+	add	hl,bc		; make Q-reg pointer absolute
+	pop	bc		; restore character to match
+sur21:	ld	a,d
+	or	e		; more characters in Q-reg?
+	scf
+	jr	z,sur22		; nope, failure (CY set)
+	dec	de
+	ld	a,b
+	cp	(hl)		; check this character for a match
+	inc	hl
+	jr	nz,sur21	; not a match, loop
+	;or	a		; a match, success (CY=0 already)
+sur22:	pop	de		; restore regs
+	pop	hl
+	pop	bc
+	jp	sur7		; now exit with an indication
+
+CETBL:	db	'A'
+	dw	ALPHA		; ^EA matches alphabetics
+	db	'C'
+	dw	SYMCHR		; ^EC matches symbol characters
+	db	'D'
+	dw	NUMER		; ^ED matches numerics
+	db	'L'
+	dw	TERMS		; ^EL matches terminators
+	db	'R'
+	dw	ALPHAN		; ^ER matches alphanumerics
+	db	'V'
+	dw	ALPHAL		; ^EV matches lower case alphas
+	db	'W'
+	dw	ALPHAU		; ^EW matches upper case alphas
+	db	0		; end of list
+
+	dseg			; local variables
+
+SSTART:	ds	2		; pointer to search start
+SEND:	ds	2		; pointer to search end
+SDELTA:	ds	2		; end for delta-dot calculations
+SDIR:	ds	2		; search movement
+HITCNT:	ds	2		; hit counter
+SRESUL:	ds	2		; search result code
+MMODE:	ds	1		; match mode
+
+	cseg
+
+SUBTTL	Sizing (shuffling) routines
+
+; HL = new size
+
+SIZETX:	or	a
+SZTX:	push	hl		; save HL
+	push	de		;  save DE
+	push	bc		;   save BC
+	push	af		;    save CY flag
+	ld	a,h
+	or	a		; is request at all reasonable?
+	jp	m,szt8		; nope (CY=0 => failure)
+	ld	a,l
+	or	37q		; fudge up request a little
+	ld	l,a
+	ld	de,(ZMAX)	; get text area's max
+	sbc	hl,de		; find change amount (note CY clear from above)
+	jr	c,szt7		; already done
+	ld	c,l		; save delta
+	ld	b,h
+	call	szt5		; see if current free does it
+	ld	hl,(QZ)		; get Q-reg current inuse
+	call	NEGHL		; get -inuse
+	ld	de,(QMAX)	; changing text area, get Q-regs max
+	add	hl,de		; free = max - inuse
+	ld	de,400
+	or	a
+	sbc	hl,de		; find the punish amount
+	jr	z,szt3
+	jr	c,szt3		; not enough free to punish
+	ex	de,hl
+	ld	hl,(QMAX)
+	sbc	hl,de		; else punish the other max
+	ld	(QMAX),hl
+	ld	hl,(CURFRE)
+	add	hl,de		; and update free space
+	ld	(CURFRE),hl
+szt2:	call	szt5		; will free space do it now?
+szt3:	pop	af
+	push	af		; is this the special call?
+	jr	c,szt4		; yes, don't really size
+	push	bc		; save full delta amount
+	ld	l,c
+	ld	h,b
+	ld	bc,(CURFRE)
+	or	a
+	sbc	hl,bc		; now find amount we need added
+	call	SIZER		; ask whoever for more please
+	pop	bc		; restore full delta amount
+	jr	nc,szt2		; we got it!
+	ccf
+	jr	szt8		; CY=0 => failure, exit
+
+szt4:	ld	bc,(CURFRE)	; change request amount to this
+	jr	szt2		;  and try again (won't fail!)
+
+szt5:	ld	hl,(CURFRE)
+	or	a
+	sbc	hl,bc		; do we have enough free?
+	ret	c		; no, so return
+	ld	(CURFRE),hl	; yes, correct free count
+	pop	hl		; discard return address
+	ld	hl,(ZMAX)
+	add	hl,bc		;  and correct the max
+	ld	(ZMAX),hl
+
+	ld	hl,(QRSTOR)	; changing text, so get old Q-reg ptr
+	push	hl
+	add	hl,bc
+	ld	(QRSTOR),hl	; update Q-reg ptr
+	ld	hl,(QZ)		; get Q-reg current inuse
+	ld	e,l		; which is also relative src+1
+	ld	d,h
+	add	hl,bc		; find the new relative dst+1
+	pop	bc
+	ld	a,d
+	or	e
+	jr	z,szt7		; zero length, nothing to move
+	push	de		; save length
+	add	hl,bc		; add offset to get absolute address
+	ex	de,hl
+	add	hl,bc		; src+1 in HL, dst+1 in DE
+	pop	bc		; pop length (the whole Q-reg area) into BC
+	dec	de
+	dec	hl
+	lddr			; move Q-regs up, expand text area
+szt7:	scf			; CY=1 means success
+szt8:	pop	bc		; discard saved CY flag
+	pop	bc		; restore BC
+	pop	de		;  and DE
+	pop	hl		;   and HL
+	ret			; finally exit
+
+.YYY.C:	ld	hl,0
+	ld	(P),hl		; .=0
+	ld	(ZZ),hl		; no more text
+.YYY.F:	xor	a
+	ld	(FFFLAG),a	; no more form feed
+	ld	hl,077777q	; set a very high request value
+	scf			;  (special call)
+	jp	SZTX		;  and size up text
+
+; HL = new size
+
+SIZEQR:	push	hl		; save HL
+	push	de		;  save DE
+	push	bc		;   save BC
+	ld	a,h
+	or	a		; is request at all reasonable?
+	jp	m,szq8		; nope (CY=0 => failure)
+	ld	a,l
+	or	37q		; fudge up request a little
+	ld	l,a
+	ld	de,(QMAX)	; get Q-reg area's max
+	sbc	hl,de		; find change amount (note CY clear from above)
+	jr	c,szq7		; already done
+	ld	c,l		; save delta
+	ld	b,h
+	call	szq5		; see if current free does it
+	ld	hl,(ZZ)		; get text current inuse
+	call	NEGHL		; get -inuse
+	ld	de,(ZMAX)	; changing Q-regs, get text area's max
+	add	hl,de
+	ld	de,400
+	or	a
+	sbc	hl,de		; find the punish amount
+	jr	z,szq3
+	jr	c,szq3		; not enough free to punish
+	ex	de,hl
+	ld	hl,(ZMAX)
+	sbc	hl,de		; else punish the other max
+	ld	(ZMAX),hl
+	ld	hl,(CURFRE)
+	add	hl,de		; and update free space
+	ld	(CURFRE),hl
+	push	bc		; save delta amount
+
+	ld	hl,(QRSTOR)	; get the region's bias
+	push	hl
+	or	a
+	sbc	hl,de		; correct the base address
+	ld	(QRSTOR),hl
+	pop	hl		; start of 0 offset (src)
+	ex	de,hl
+	call	NEGHL		; find -punish
+	add	hl,de		;  add base address
+	ex	de,hl		;   and move data to there (dst)
+	ld	bc,(QZ)		; length in BC (Q-reg current inuse)
+	ld	a,b
+	or	c
+	jr	z,szq1		; zero length, nothing to move
+	ldir			; move Q-regs down, shrink text area
+szq1:	pop	bc		; restore delta amount
+szq2:	call	szq5		; will free space do it now?
+szq3:	push	bc
+	ld	l,c
+	ld	h,b
+	ld	bc,(CURFRE)
+	or	a
+	sbc	hl,bc		; now find amount we need added
+	call	SIZER		; ask whoever for more please
+	pop	bc		; restore full delta amount
+	jr	nc,szq2		; we got it!
+	ccf
+	jr	szq8		; CY=0 => failure, exit
+
+szq5:	ld	hl,(CURFRE)
+	or	a
+	sbc	hl,bc		; do we have enough free?
+	ret	c		; no, so return
+	ld	(CURFRE),hl	; yes, correct free count
+	pop	hl		; discard return address
+	ld	hl,(QMAX)
+	add	hl,bc		;  and correct the max
+	ld	(QMAX),hl
+szq7:	scf			; CY=1 means success
+szq8:	pop	bc		; restore BC
+	pop	de		;  and DE
+	pop	hl		;   and HL
+	ret			; finally exit
+
+	dseg
+
+SUBTTL	Character list for " commands
+
+.TABLE	.CND,LAB,EQUAL,RAB,A,C,D,E,F,G,L,N,R,S,T,U,V,W
+
+SUBTTL	Character list for E commands
+
+.TABLE	.EEE,A,B,C,D,F,G,H,I,J,K,N,O,P,R,S,T,U,V,W,X,Y,UND
+
+SUBTTL	Character list for F commands
+
+.TABLE	.FFF,APS,LAB,RAB,B,C,N,R,S,UND,VBR
+
+SUBTTL	Command character list
+
+$$$N	defl	$
+	db	BEL
+	db	BS
+	db	LF
+	db	'U'-100q
+	db	'W'-100q
+	db	SPACE
+	db	'*'
+	db	'?'
+	db	GRV
+	db	DEL
+	db	$-$$$N
+.TABLE	.CMD
+	dw	.CMDBL
+	dw	.CMDBS
+	dw	.CMDLF
+	dw	.CMDCU
+	dw	.CMDCW
+	dw	.CMDSP
+	dw	.CMDST
+	dw	.CMDQU
+	dw	.CMDGV
+	dw	.CMDEL
+
+SUBTTL	Character list for "SKPSET"
+
+$$$N	defl	$
+	db	'A'-100q
+	db	'I'-100q
+	db	'U'-100q
+	db	'^'-100q
+	db	'!'
+	db	'"'
+	db	'%'
+	db	'<'
+	db	'>'
+	db	'@'
+	db	'E'
+	db	'F'
+	db	'G'
+	db	'I'
+	db	'M'
+	db	'N'
+	db	'O'
+	db	'Q'
+	db	'S'
+	db	'U'
+	db	'X'
+	db	'['
+	db	']'
+	db	'^'
+	db	'_'
+	db	$-$$$N
+.TABLE	.CSM
+	dw	.CSMY	; Ctrl/A skip quoted string using current character
+	dw	.CSMQ	; TAB    skip quoted string
+	dw	.CSMRQ	; Ctrl/U skip Q-reg name, quoted string
+	dw	.CSMX	; Ctrl/^ skip one character
+	dw	.CSMY	; !      skip quoted string using current character
+	dw	.CSMDQ	; "      into one more conditional, skip one character
+	dw	.CSMR	; %      skip Q-reg name
+	dw	.CSMI	; <      signal start of an iteration
+	dw	.CSMO	; >      signal end of an iteration
+	dw	.CSMA	; @      set the special quoted string flag
+	dw	.CSME	; E (EB, EG, EI, EN, ER, EW, E_) process "E" commands
+	dw	.CSMF	; F (FB, FC, FR, FS, FN, F_)     process "F" commands
+	dw	.CSMR	; G      skip Q-reg name
+	dw	.CSMQ	; I      skip quoted string
+	dw	.CSMR	; M      skip Q-reg name
+	dw	.CSMQ	; N      skip quoted string
+	dw	.CSMQ	; O      skip quoted string
+	dw	.CSMR	; Q      skip Q-reg name
+	dw	.CSMQ	; S      skip quoted string
+	dw	.CSMR	; U      skip Q-reg name
+	dw	.CSMR	; X      skip Q-reg name
+	dw	.CSMR	; [      skip Q-reg name
+	dw	.CSMR	; ]      skip Q-reg name
+	dw	.CSMUA	; ^      re-check next as a control character
+	dw	.CSMQ	; _      skip quoted string
+
+$$$N	defl	$
+	db	'_'
+	db	'W'
+	db	'R'
+	db	'N'
+	db	'I'
+	db	'G'
+	db	'B'
+	db	$-$$$N
+.TABLE	.CSME
+
+$$$N	defl	$
+	db	'_'
+	db	'S'
+	db	'R'
+	db	'N'
+	db	'C'
+	db	'B'
+	db	$-$$$N
+.TABLE	.CSMF
+
+SUBTTL	Generic search matching table
+
+GENSRH:	db	'A',  'A',  'A',  'A',  'A',  'A',  306q, 'C'
+	db	'E',  'E',  'E',  'E',  'I',  'I',  'I',  'I'
+	db	320q, 'N',  'O',  'O',  'O',  'O',  'O',  327q
+	db	'O',  'U',  'U',  'U',  'U',  'Y',  336q, 337q
+
+SUBTTL	8-bit character conversion table
+
+X	equ	100000q		; flag for hex digit pair
+
+CNV8BT:	dw	"80" OR X, "81" OR X, "82" OR X, "83" OR X
+	dw	"84" OR X, "85" OR X, "86" OR X, "87" OR X
+	dw	"88" OR X, "89" OR X, "8A" OR X, "8B" OR X
+	dw	"8C" OR X, "8D" OR X, "8E" OR X, "8F" OR X
+	dw	"90" OR X, "91" OR X, "92" OR X, "93" OR X
+	dw	"94" OR X, "95" OR X, "96" OR X, "97" OR X
+	dw	"98" OR X, "99" OR X, "9A" OR X, "9B" OR X
+	dw	"9C" OR X, "9D" OR X, "9E" OR X, "9F" OR X
+	dw	"A0" OR X, "!!",      "C/",      "L-"
+	dw	"A4" OR X, "Y-",      "A6" OR X, "S0"
+	dw	"X0",      "C0",      "a_",      "<<"
+	dw	"AC" OR X, "AD" OR X, "AE" OR X, "AF" OR X
+	dw	"0^",      "+-",      "2^",      "3^"
+	dw	"B4" OR X, "/U",      "P!",      ".^"
+	dw	"B8" OR X, "1^",      "o_",      ">>"
+	dw	"14",      "12",      "BE" OR X, "??"
+	dw	"A`",      "A'",      "A^",      "A~"
+	dw	'A"',      "A*",      "AE",      "C,"
+	dw	"E`",      "E'",      "E^",      'E"'
+	dw	"I`",      "I'",      "I^",      'I"'
+	dw	"D0" OR X, "N~",      "O`",      "O'"
+	dw	"O^",      "O~",      'O"',      "OE"
+	dw	"O/",      "U`",      "U'",      "U^"
+	dw	'U"',      'Y"',      "DE" OR X, "ss"
+	dw	"a`",      "a'",      "a^",      "a~"
+	dw	'a"',      "a*",      "ae",      "c,"
+	dw	"e`",      "e'",      "e^",      'e"'
+	dw	"i`",      "i'",      "i^",      'i"'
+	dw	"F0" OR X, "n~",      "o`",      "o'"
+	dw	"o^",      "o~",      'o"',      "oe"
+	dw	"o/",      "u`",      "u'",      "u^"
+	dw	'u"',      'y"',      "FE" OR X, "FF" OR X
+
+	end

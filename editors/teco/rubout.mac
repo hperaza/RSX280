@@ -1,0 +1,153 @@
+	TITLE	RUBOUT - Rubout and Ctrl-U processing
+
+	.Z80
+
+	IDENT	"X0210"
+
+	include	TECO.INC
+
+	extrn	TYPE,TYPEC,CRLF,TYPENC,TYPEBF,PRTLIN,TABCNT
+
+	extrn	CRTERC,CRTCUP,CRTERL
+
+; ANDREW C. GOLDSTEIN  23-FEB-80  1:11
+; MARK H. BRAMHALL    15-MAY-79  09:53
+
+	cseg
+
+SUBTTL	Rubout routine
+
+; DELCHR - Delete character from terminal line
+;
+; This routine processes a rubout typed by the user. In normal mode, the
+; last character in the line is simply echoed. In CRT mode, the character
+; is made to disappear. Most characters are deleted by the backspace-space-
+; backspace sequence. TABs are done by erasing and retyping the line.
+; Vertical motion characters are handled with cursor up commands.
+;
+; Inputs:
+;
+;	A = character to delete
+;
+; Outputs:
+;
+; 	A,BC,DE,HL clobbered
+
+DELCHR::
+	ld	hl,ETYPE
+	bit	T0$CRT,(hl)	; check if CRT mode
+	jp	z,TYPE		; type the character and exit
+	ld	de,(CRTYPE)	; get CRT type
+	ld	d,0
+	ld	hl,(CRTERC)	; get addr of "erase character" sequence table
+	add	hl,de		; index into table
+	ld	e,(hl)		; get rubout string
+	inc	hl
+	ld	d,(hl)
+	ex	de,hl
+	ld	c,1		; and count to do once
+	cp	SPACE		; if the char is a normal graphic
+	jr	nc,dc2		; that's it
+	cp	ESC		; if alt mode
+	jr	z,dc2		; also single character
+	sla	c		; assume double character sequence
+	cp	CR+1		; see if cursor motion character
+	jr	nc,dc2		; no
+	cp	BS		;
+	jr	c,dc2		; no
+	sra	c		; handle vertical motion - assume 1
+	cp	LF		; check for line feed
+	jr	z,dc1		; yes - up one line
+	ld	c,4		; assume 4 lines for vertical tab
+	cp	VT		;
+	jr	z,dc1		; branch if yes
+	sla	c		; assume 8 lines for form feed
+	cp	FF		; if none of the above
+	jr	nz,dc4		; reprint the line
+
+; To here to do cursor up sequences
+
+dc1:	ld	hl,(CRTCUP)	; get cursor up descriptor
+	call	PRISEQ		; output one cursor up(s)
+	jp	TYPENC		; go fix up cursor
+
+; To here to backspace and erase a character or two
+
+dc2:	ex	de,hl
+	ld	hl,TTLNSZ
+	ld	a,(TABCNT)
+	cp	(hl)		; see if we are at the edge of the screen
+	ex	de,hl
+	jr	nc,dc4		; branch if yes - reprint line
+	sub	c
+	ld	(TABCNT),a	; correct position
+	jp	m,dc3		; we're rubbing over a line wrap...
+	call	XXXSEQ		; output normal rubout sequence(s)
+	jp	TYPENC		; go fix up cursor - flush the typeout buffer
+				;  and exit
+
+dc3:	call	ERASE		; we are rubbing out over a line wrap
+	call	PRICU1		; so move up one line
+
+; To here to reprint a line
+
+dc4:	call	ERASE		; erase the line
+	jp	PRTLIN		; reprint the line; exit
+
+; Subroutine to just erase the current line
+
+ERASE:	xor	a
+	ld	(TABCNT),a	; show line empty
+	ld	hl,(CRTERL)	; get control string descriptor
+	call	PRISQ1		; and output the sequence once
+	jp	TYPENC		; flush the type out buffer; exit
+
+; Subroutines to output sequences
+
+PRICU1:	ld	hl,(CRTCUP)	; set base for cursor up
+PRISQ1:	ld	c,1		; set # times to once
+PRISEQ:	ld	de,(CRTYPE)
+	ld	d,0
+	add	hl,de		; form the correct pointer
+	ld	a,(hl)		; get pointer to: cnt, data
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+XXXSEQ:	ld	a,(TABCNT)	; save current position
+	push	af
+	push	hl		; save pointer to: cnt, data
+	ld	b,(hl)		; get byte count
+	inc	hl
+s1:	ld	a,(hl)		; pick up each character
+	inc	hl
+	push	hl
+ if 0
+	push	bc
+	call	TYPEC		; and output it (C<>0!)
+	pop	bc
+ else
+	call	TYPEBF		; and output it
+ endif
+	pop	hl
+	djnz	s1		; loop for all...
+	pop	hl		; restore pointer to: cnt, data
+	pop	af
+	ld	(TABCNT),a	; restore the position
+	dec	c
+	jr	nz,XXXSEQ	; and loop for # times...
+	ret			; then return
+
+SUBTTL	Control-U routine
+
+; DELLIN - Process Ctrl/U character
+;
+; This routine handles the Ctrl/U character.
+; Normal mode means just echoing CRLF, CRT mode erases the current line.
+
+DELLIN::
+	ld	hl,ETYPE
+	bit	T0$CRT,(hl)	; check for CRT mode
+	jr	nz,ERASE	; yes - use common code above
+	jp	CRLF		; output CRLF with TECO routine
+
+	END

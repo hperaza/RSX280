@@ -1,0 +1,80 @@
+!--
+ Changes from the original version:
+  - bit 0 of ED cleared, since search strings contain ^x meta characters
+  - number of memory cells reduced from 30000 to 3000, else the program
+    runs out of memory
+  - the FD search-and-delete command from TECO-10 was replaced by TECO-11's
+    FS search-and-replace-by-empty-string
+  - the -A command was replaced by -1A, else TECO-11 will not understand it
+  - the .,.+-^SXQ command was changed to .,.-^SXQ, since TECO-11 does not
+    handle the +- sequence the way the program expects
+  - at 'end' label, the program now compares . against UL and not against Z
+    to prevent executing {parent,match} loop markers as brainfuck instructions
+    (the comma is a valid brainfuck instruction)
+  - removed the B and C macros (teco-c bug workaround)
+  - fixed searching for { in the [ instr: S sets . after the matched string,
+    and since we removed the newline we need to move . back one char (maybe
+    a bug in teco-z80? -1S starts searching from current dot or from the char
+    before???)
+  - optimization: %I in place of QI+1UI, %P in place of QP+1QP, etc.
+  - R macro optimization: .+^S,.XQ ^SD in place of ^SC .,.-^SXQ -^SD
+--!
+
+! Q-regs used:             !
+!                          !
+! I IP                     !
+! L end of user prog       !
+! P mem ptr                !
+! Q parent/match number    !
+! R numeric conv macro     !
+! S start of user prog     !
+! T bracket (not) found    !
+! Z IP+1                   !
+! 1 temp . in macro R      !
+! 2 IP of parent bracket   !
+! 3 -1A                    !
+! 4 brainfuck loop ops []  !
+! 5 loop handling macro    !
+! 6 IP of -1A match        !
+! 7 temp number x          !
+! 9 brainfuck ops []+-<>., !
+
+1,0ED
+
+@^UR# .U1 ZJ QZ\ .+^S,.XQ ^SD Q1J #
+
+@^U9/[]-+<>.,/
+
+< @:-FS/^N^EG9// ; >
+
+J 3000< 0@I// >
+
+ZJ ZUL 3000J 0U1 0U2 0U3 0U6 0U7
+
+@^U4/[]/
+
+@^U5#<
+  @:S/^EG4/ U7
+  Q7 ; -1A U3 ! [ begin loop ! (Q3-91) "= %1 | Q1 "= .U6 Z J @I/{/ Q2 \ @I/,/ Q6 \ @I/}/ Q6 J 0 ; ' -1%1 '
+>#
+
+<
+  @:S/[/ UT
+  .U2
+  10^T 13^T
+  QT ; QT "N M5 Q2 J '
+>
+
+0UP 3000J .US .UI
+
+<
+  ! + incr val @mem ptr   ! (0A-43) "= QP J 0A UT D QT+1@I// QI J @O/end/ '
+  ! - decr val @mem ptr   ! (0A-45) "= QP J 0A UT D QT-1@I// QI J @O/end/ '
+  ! < incr mem ptr        ! (0A-60) "= -1%P @O/end/ '
+  ! > decr mem ptr        ! (0A-62) "= %P @O/end/ '
+  ! . putchar             ! (0A-46) "= -.+QP A ^T (-.+QPA-10) "= 13^T ' @O/end/ '
+  ! , getchar             ! (0A-44) "= ^T UT 8^T QP J D QT @I// QI J @O/end/ '
+  ! [ begin loop          ! (0A-91) "= -.+QP A "= QI+1UZ QL J MR @S/{^EQQ,/ \ -1J .UI ' @O/end/ '
+  ! ] exit loop if val<>0 ! (0A-93) "= -.+QP A "N QI+1UZ QL J MR @S/,^EQQ}/ -C @-1S/{/ \ -1J .UI ' @O/end/ '
+  !end! %I (.-QL) "= .= @^a/END/^c^c ' C
+>

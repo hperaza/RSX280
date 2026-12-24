@@ -1,0 +1,158 @@
+	TITLE	MISC - TECO Miscellaneous Routines
+
+	.Z80
+	IDENT	"250420"
+
+	include	TECO.INC
+
+	cseg
+
+; This routine saves registers BC, DE, HL, IX and IY on the stack and
+; sets up to have them restored when the calling routine exits.
+
+SAVREG::
+	ex	(sp),hl		; push HL, pop ret addr
+	push	ix
+	push	iy
+	push	de
+	push	bc
+	push	hl
+	ld	hl,CTCFLG##
+	ld	(hl),0		; pre-clear ^C flag
+	ld	hl,restor
+	ex	(sp),hl
+	push	hl
+	push	af
+	ld	hl,14
+	add	hl,sp
+	ld	a,(hl)		; restore HL from stack
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	pop	af
+	ret			; co-program call to caller
+
+; Co-routine exit causes control to return here when caller exits.
+
+restor:	pop	bc		; restore registers
+	pop	de
+	pop	iy
+	pop	ix
+	pop	hl
+	ret			; and return
+
+; Shorter version of the SAVREG routine, which saves/restores only
+; BC, DE and HL reg pairs.
+
+SAVRG::	ex	(sp),hl		; push HL, pop ret address = func+3
+	push	de
+	push	bc
+	push	hl		; push <func+3>
+	ld	hl,res
+	ex	(sp),hl		; push <restor>, pop <func+3>
+	push	hl		; push <func+3>
+	push	af
+	ld	hl,10
+	add	hl,sp
+	ld	a,(hl)		; restore HL from stack
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	pop	af
+	ret			; co-program call to <func+3>
+res:	pop	bc
+	pop	de
+	pop	hl
+	ret
+
+; Clear block of memory. HL = address, BC = length.
+
+CLRMEM::
+	ld	a,b
+	or	c
+	ret	z		; nothing to clear
+	ld	(hl),0
+	dec	bc
+	ld	a,b
+	or	c
+	ret	z		; return if just 1 byte to clear (already done)
+	push	de
+	ld	e,l
+	ld	d,h
+	inc	de
+	ldir			; clear the rest by copying
+	pop	de
+	ret
+
+; HL += A
+
+ADDHLA::
+	add	a,l
+	ld	l,a
+	ret	nc
+	inc	h
+	ret
+
+; HL = -HL
+
+NEGHL::	dec	hl
+CPLHL::	ld	a,h
+	cpl
+	ld	h,a
+	ld	a,l
+	cpl
+	ld	l,a
+	ret
+
+; BC = -BC
+
+NEGBC::	dec	bc
+CPLBC::	ld	a,b
+	cpl
+	ld	b,a
+	ld	a,c
+	cpl
+	ld	c,a
+	ret
+
+; Compare DE and HL. Returns Z if HL == DE, CY if HL > DE
+
+CPDEHL::
+	ld	a,d
+	cp	h
+	ret	nz
+	ld	a,e
+	cp	l
+	ret
+
+; Compare BC and HL. Returns Z if HL == BC, CY if HL > BC
+
+CPBCHL::
+	ld	a,b
+	cp	h
+	ret	nz
+	ld	a,c
+	cp	l
+	ret
+
+; Compare BC and DEL. Returns Z if DE == BC, CY if DE > BC
+
+CPBCDE::
+	ld	a,b
+	cp	d
+	ret	nz
+	ld	a,c
+	cp	e
+	ret
+
+; Compare HL and BC. Returns Z if HL == BC, CY if BC > HL
+
+CPHLBC::
+	ld	a,h
+	cp	b
+	ret	nz
+	ld	a,l
+	cp	c
+	ret
+
+	END

@@ -1,0 +1,2225 @@
+	TITLE	SCREEN - Scope "WATCH" for TECO
+SUBTTL	Scope "WATCH" for TECO
+
+	.Z80
+
+; LAST EDIT ON 02-JUN-83 BY MARK BRAMHALL
+
+	IDENT	/V39.00/
+
+	include	TECO.INC
+
+	extrn	CPDEHL,CPHLBC,CPBCHL,CPLHL,NEGHL,NEGBC,CLRMEM,ADDHLA
+
+	extrn	HOMSEQ,FIXSEQ,DIRECT,GONSEQ,GOFSEQ,MONSEQ,MOFSEQ
+	extrn	USRPRM,USRSET,NWIDTH,EOLSEQ,EOSSEQ,POSTBL,GRPTBL
+	extrn	SCUSEQ,SCDSEQ
+
+	extrn	.III.I,.VVV.V,TYPEBC,TYPEBF,TLISTN,SIZEQR,CNV8BT
+
+	extrn	$E$MEM
+
+; for debug:
+
+public	VTCHAR,DOIT,FCURLN,FTOPLN,FSCRLN,TRYTOP,NOMOVE,FNDMOV,DOMOVE
+public	FINISH,DOTEXT,$OUTC,NEWLIN,NEWLIX,OFFSCR,VTBLNK,SETREG,MULHSZ
+public	DOSEQ,SETCUR,RESIZE,SCRINS
+if SCROLL
+public	DOSCRL,DOUPDT,SCRINI
+endif
+
+SUBTTL	Graphic symbol definitions
+
+OVRSYM	equ	 1	; a line which overflows the screen's width
+LFDSYM	equ	 2	; cursor positioned on LF immediately after CR
+			; also, "see all" mode symbol for LF
+CTLSYM	equ	 3	; "see all" mode symbol for control character flag
+VTBSYM	equ	 4	; "see all" mode symbol for VT
+EOBSYM	equ	 5	; at end of buffer ending without FF
+FFDSYM	equ	 6	; at end of buffer ending with FF
+			; also, "see all" mode symbol for FF
+TABSYM	equ	 7	; "see all" mode symbol for HL
+NULSYM	equ	 8	; "see all" mode symbol for null spacing
+RETSYM	equ	 9	; "see all" mode symbol for CR
+OVPSYM	equ	10	; "see all" mode symbol for overprint CR
+HXSSYM	equ	11	; "see all" mode symbol for hex pair start
+COSSYM	equ	12	; "see all" mode symbol for compose sequence start
+HXESYM	equ	13	; "see all" mode symbol for hex pair end
+COESYM	equ	14	; "see all" mode symbol for compose sequence end
+ESCSYM	equ	15	; "see all" mode symbol for ESC
+
+	cseg
+
+SUBTTL	Scope "WATCH" routine
+
+; SCREEN - Scope "WATCH" routine.
+;
+; If NFLG >= 0 then "W" command
+;
+;	HL = n of "nW" if "nW"
+;	     NWATCH if "W"
+;
+; IF NFLG < 0 then ":W" command
+;
+;	HL = n of "n:W" or "m,n:W"
+;
+;	If CFLG <> -1 then   "n:W" command
+;	If CFLG  = -1 then "m,n:W" command and M = m of "m,n:W"
+;
+;	HL = returned value
+
+SCREEN::ld	a,(ETYPE+1)
+	bit	T1$IAS,a	; is the scope available?
+	ret	z		; nope, quickly exit...
+	ld	a,(NFLG)
+	or	a		; what kind of call is this?
+	jp	m,SCRPRM	; ":W" command, go off to parameter handling
+	; fall thru		; "W" command, go process it
+
+SUBTTL	Handle W commands (scope update)
+
+; Handle W commands (scope update).
+;
+;	     W	if SCROLL support is included, update scope screen less
+;	        scrolled lines if scrolling, else nop
+;	    0W	set default cursor line; forget everything
+;	   +nW	set cursor line to n; forget everything
+;	   -1W	update scope screen less scrolled lines if scrolling
+;	   -nW	forget top n-1 lines of screen
+;	-1000W	forget that output was done
+
+	ld	a,h
+	or	a		; check out the argument's sign
+
+	IF	SCROLL
+
+	jp	m,scr3		; arg <0, go process a real call
+	ld	de,(NWATCH)
+	call	CPDEHL		; arg >=0, is it the default value?
+	jr	z,scr6		; it's the default, call scroller if active
+	ld	a,h
+	or	l		; not the default, is arg =0?
+	call	z,scr7		; zero, non-default => call scroller if active
+
+	ELSE
+
+	jp	m,SCRUPD	; arg <0, go process a real call
+	or	l
+	jr	z,FORGET	; arg =0, go forget everything
+	ld	de,(NWATCH)
+	call	CPDEHL		; arg >0, is it the default value?
+	ret	z		; yes, do nothing
+
+	ENDIF
+
+FORGET:	xor	a
+	ld	(INITFL),a	; forget the entire screen
+	ld	de,0
+	ld	(MRKFLG),de	; clear any set "mark"
+	ld	(TOPDOT),de	; clear last starting position
+	ld	(HLDFLG),a	; reset "hold screen" flag
+	ld	a,SPACE
+	ld	(SEEALL),a	; reset "seeing all" flag
+	ret			; exit
+
+	IF	SCROLL
+
+scr3:	inc	hl		; test for -1
+	ld	a,h
+	or	l		; is this a normal scope update call?
+	dec	hl
+	call	z,scr7		; yep, check for calling the scroller
+	jp	SCRUPD		; go to process a real call
+
+scr6:	ld	bc,scr2
+	push	bc		; just exit if the scroller's not active
+scr7:	ld	a,(SCROLN)
+	or	a		; is the scroller active?
+	ret	z		; nope, just exit
+	pop	bc
+	ld	bc,DOSCRL
+	push	bc		; yep, clobber exit with scroller call
+scr2:	ret
+
+SUBTTL	Start processing a scrolling call
+
+	extrn	SETSCR,SAVCUR,RESCUR
+
+DOSCRL:	ld	de,(NWATCH)
+	call	CPDEHL		; is the argument the default?
+	jr	z,s1		; yes, do a scrolling style screen update
+	ld	a,h
+	or	a		; no, is this a trapped -1W call?
+	jp	p,s2		; not that, must be explicit 0W
+s1:	call	s3		; go do the initial set up
+	call	DOUPDT		; go do a scope update, fix cursor, etc.
+	ld	hl,14+2
+	add	hl,sp
+	ld	de,(NWATCH)
+	ld	(hl),e		; restore original calling argument
+	inc	hl
+	ld	(hl),d
+	ld	hl,RESCUR	; set sequence to restore cursor
+	jp	DOTYPE		;  and go do it & exit
+
+s2:	ld	a,-1
+	ld	(CFLG),a	; say we're changing the scrolled region
+	ld	hl,0
+	ld	(M),hl		;  and it will become zero (i.e., turned off)
+	ld	hl,7		; set scrolled region parameter action (+7)
+	call	SCRPRM		; go do the parameter alterations
+	;ld	hl,0		; (re-)set the calling argument
+	jr	FORGET		;  then forget everything & exit
+
+s3:	call	SCRINI		; set the scope up, etc.
+	ld	hl,SAVCUR	; set sequence to save the cursor
+	call	DOTYPE		;  and go do it
+SETNON:	ld	bc,(VTSIZE)	; get non-scrolled screen size
+	ld	b,0		;  and start it at the top
+	jp	SETSCR		; go set the scrolling region & exit
+
+SUBTTL	Initialize the scope
+
+; SCRINI - Initialize the scope.
+;
+; Returns:
+;	SP -> force I/O, clean up, saved ET, SAVREG-saved registers...
+;							w/ saved HL undefined
+
+	extrn	NOCTLO
+
+SCRINI:	pop	hl		; move real return address to HL
+	call	SCRSAV		; save registers, set clean up, etc.
+	ld	hl,SCRDNE
+	push	hl		;  then set return to force out I/O
+	call	NOCTLO		; cancel any Ctrl/O effect
+	ld	a,(INITFL)
+	or	a		; known screen state?
+	jp	m,upd5		; yep
+	ld	hl,FIXSEQ	; nope, set sequence to fix up terminal
+	call	DOTYPE		;  and go do it
+	ld	a,-2
+	ld	(INITFL),a	; still unknown, but all fixed now
+	jr	upd5		; take an exit...
+
+SUBTTL	Update screen, fix up cursor character and scrolled region
+
+; DOUPDT - Do a screen update, fix up cursor character and scrolled region.
+;
+; Returns:
+;	SP -> force I/O, clean up, saved ET, SAVREG-saved registers...
+;							w/ saved HL undefined
+
+	extrn	STOP?,CONSEQ,COFSEQ
+
+DOUPDT:	ld	hl,-1		; set argument to do a scope update
+	call	SCRUPD		;  and go do it
+	pop	hl		; move the real return address to HL
+	call	SCRSAV		; save registers, set clean up, etc.
+	ld	hl,SCRDNE
+	push	hl		; then set return to force out I/O
+	call	STOP?		; did the "stop soon" (Ctrl/C) flag come on?
+	jr	nc,upd1		; nope
+	xor	a
+	ld	(INITFL),a	; yep, forget what's on the screen...
+upd1:	call	NOCTLO		; ensure Ctrl/O is turned off
+	ld	hl,(CURABS)
+	ld	a,h
+	or	l		; did we find the cursor?
+	jr	z,upd4		; nope
+	push	hl
+	ld	hl,CONSEQ	; set sequence for cursor display on
+	call	DOTYPE		;  and go do it
+	pop	hl
+	ld	a,(hl)		; get character under the cursor
+	push	hl
+	or	a
+	jp	p,upd2		; not within the mark'd region
+	and	177q		; within mark'd region, trim off the indication
+	push	af
+	ld	hl,MONSEQ	; set sequence for mark on
+	call	DOTYPE		;  and go do it
+	pop	af
+upd2:	cp	SPACE		; is cursor character a special graphic symbol?
+	jr	nc,upd3		; nope
+	ld	c,a
+	ld	a,(CRTYPE)	; yep, get the scope type
+	ld	hl,GRPTBL
+	call	ADDHLA
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ld	a,c
+	call	ADDHLA		; find index into correct symbol table
+	dec	hl
+	ld	a,(hl)		; get correct graphics character
+	push	af
+	ld	hl,GONSEQ	; set sequence for graphics on
+	call	DOTYPE		;  and go do it
+	pop	af
+upd3:	call	TYPEBF		; now (re-)output the cursor character
+	ld	hl,COFSEQ	; set sequence for cursor display off
+	call	DOTYPE		;  and go do it
+	pop	hl
+	ld	(hl),SPACE	; "forget" character under cursor
+upd4:	ld	a,(SCROLN)
+	ld	c,a		; set scrolled region size
+	ld	a,(VTSIZE)
+	ld	b,a		; and start it after non-scrolled area
+	call	SETSCR		; go set the scrolling region and exit
+upd5:	ld	hl,14+2		; offset to saved HL (real return address)
+	add	hl,sp		;  on stack frame
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	jp	(hl)		; take an exit...
+
+	ENDIF
+
+SUBTTL	Start processing a real call
+
+SCRUPD::call	SCRSAV		; save registers, set return, etc.
+	call	CPLHL		; make count of changed lines positive
+	ld	a,h
+	or	l
+	jr	z,DOIT		; branch if no special screen mods
+	ld	bc,1000-1
+	call	CPHLBC		; special case (<= -1000)? (here >= 1000)
+	jr	nc,supd2	; yes, just reset the output done flag
+	ld	de,(VTSIZE)	; put maximum legal count into odd reg
+	ld	d,0
+	call	CPDEHL		; is argument over maximum?
+	jr	c,CLRSCN	; yes, use maximum
+	ex	de,hl		; no, use argument
+CLRSCN:	call	MULHSZ		; multiply line count to get bytes
+	ld	c,l
+	ld	b,h
+	ld	hl,(MAPPTR)	; get a pointer to the map
+	call	CLRMEM		; clear what we think it looks like
+supd2:	ld	a,-1
+	ld	(PRELIN),a	; clobber last known cursor
+	ld	hl,OUTDNE
+	res	1,(hl)		; clear terminal output flag (+2)
+	ret			;  and exit
+
+SUBTTL	Start screen update, check for holding screen
+
+DOIT:	call	SETFT		; set up for counting lines
+	ld	hl,(P)		; get current pointer
+	push	hl		;  and save it
+	ld	hl,SCROUT
+	push	hl		; guess at valid screen "hold"
+	ld	a,(HLDFLG)
+	or	a		; try to "hold" the screen?
+	jr	z,FCURLN	; nope
+	ld	hl,(TOPDOT)	; yep, get top-of-screen position +1
+	dec	hl		;  then make it zero based
+	ld	de,(ZZ)
+	call	CPDEHL		; is top position outside of buffer?
+	jr	c,FCURLN	; yes, forget holding the screen this time...
+	ld	(P),hl		; else set top-of-screen as current pointer
+	ld	hl,0		; set the argument for "0L"
+	push	bc
+	call	.VVV.V		; do 0L (start of top-of-screen line)
+	pop	bc
+	ld	(LINPTR),hl	; save result in case we use it
+	ld	(P),bc		; restore real current pointer
+	call	CPBCHL		; is current pointer below top position?
+	jr	c,FCURLN	; yes, don't hold screen this time...
+	ex	de,hl		; set start of the top-of-screen line into DE
+	ld	hl,(TXSTOR)
+	add	hl,bc		; make current pointer absolute
+	ld	(CURPOS),hl	; and set it
+	ld	hl,(BUINDX)
+	inc	hl		; set fake non-zero map pointer
+	ld	(BUINDX),hl
+	ld	hl,(ZZ)		; get total size of text buffer
+	or	a		; find size from the start of the
+	sbc	hl,de		;  top-of-screen line to end of buffer
+	ex	de,hl
+	ld	c,e
+	ld	b,d
+	call	DOTEXT		;   and span lines in that text
+	ld	hl,(CURABS)
+	ld	a,h
+	or	l		; did we span the cursor location?
+	jr	z,do1		; nope, can't hold this time...
+	ld	a,(HLDFLG)
+	or	a		; yep, get "hold" flag again
+	jp	m,CHKSCN	; flag < 0 => always hold screen if possible
+	ld	e,a
+	ld	a,(CURLIN)
+	cp	e		; else check for too far up on screen
+	jr	c,do1		; too far up, don't hold the screen
+	ld	a,(VTSIZE)	; get screen's size
+	sub	e		;  and find first illegal bottom line
+	ld	e,a
+	ld	a,(CURLIN)
+	cp	e		; check for too far down on screen
+	jr	c,CHKSCN	; within range, we can hold the screen
+do1:	call	SETFT		; can't hold, re-set up for counting lines
+
+SUBTTL	Locate cursor line
+
+FCURLN:	pop	hl		; drop the SCROUT return address
+	ld	hl,0		; set the argument for "0L"
+	call	.VVV.V		; do 0L (start of cursor line)
+	ex	de,hl		; move start of the cursor line to DE
+	ld	hl,(ZZ)		; get total size of text buffer
+	or	a		;  and find size from start of cursor line
+	sbc	hl,de		;   to end of buffer
+	ld	c,l		; put result in BC
+	ld	b,h
+	ex	de,hl		; get start of cursor line back into HL
+	call	DOTEXT		; now count lines in that text
+	ld	hl,(VTSIZE)	; set the screen's size
+	ld	h,0
+	ld	bc,(NWATCH)	; get the standard cursor line number
+	ld	a,b
+	or	c
+	jr	z,fc1		; zero, make it valid
+	call	CPBCHL		; might be valid, check upper limit
+	jr	c,fc3		; it is valid, use it
+fc1:	ld	a,l		; get screen's size
+	ld	c,-1		; preset counter for divide by 3
+fc2:	inc	c		; count in answer
+	sub	3		;  and subtract from size
+	jr	nc,fc2		;   then loop if more to go
+	sla	c		; finally form 2/3rd's of size
+fc3:
+ if 0
+	ld	a,(BUSTRT)
+	ld	e,a
+	ld	a,l
+	sub	e		; calc line number of cursor line
+	ld	l,a		; note H is still 0
+   if 1
+	sbc	a,a
+	ld	h,a
+   endif
+	ld	a,c
+	cp	l		; should we use the calculated value?
+	jr	nc,fc4		; nope, use standard
+	ld	c,l		; yep, use calculated
+   if 1
+	ld	b,h
+   endif
+ else
+	ld	de,(BUSTRT)
+	ld	d,0
+	or	a
+	sbc	hl,de
+	call	CPBCHL
+	jr	nc,fc4
+	ld	c,l
+	ld	b,h
+ endif
+fc4:	push	bc		; note B is still 0
+	ld	hl,FSCRLN
+	push	hl		; set for full screen adjustment
+
+CHKSCN::ld	hl,(CHCKBP)	; get pointer to checking buffer
+	ld	e,l		; save a copy here
+	ld	d,h
+	xor	a
+	ld	(hl),a		; indicate no movement initially & fill buffer
+	inc	hl
+	ld	(hl),a
+	dec	hl
+	ex	(sp),hl		; save start of the buffer
+	push	hl		; and move return address up a word
+	ld	hl,INITFL
+	inc	(hl)		; known screen state?
+	jp	m,chk2		; unknown, but all fixed up (was -2)
+	jr	nz,chk1		; nope (wasn't -1)
+	ld	a,(OUTDNE)
+	or	a		; has any output been done?
+	jr	z,chk3		; no
+chk1:	ld	hl,FIXSEQ	; set sequence to fix up terminal
+	call	DOTYPE		;  and go do it
+chk2:	ex	de,hl
+	inc	(hl)		; set flag to avoid filling checking buffer
+	ld	de,(VTSIZE)	; set the full screen length
+	ld	d,0
+	call	CLRSCN		;  and go clear out the screen map, etc.
+chk3:	ld	a,(PRELIN)
+	or	a		; do we know where the cursor is now?
+	ret	p		; yes
+SCRHOM::ld	hl,HOMSEQ	; no, set sequence to home
+	call	DOTYPE		;  and go do it
+	xor	a
+	ld	(PRELIN),a	; cursor line is now zero
+	ld	(PRECOL),a	; cursor column is now zero
+	ret			; off to whoever...
+
+SUBTTL	Find lines for screen
+
+; Entry point is FSCRLN (FCURLN returns via FSCRLN).
+
+FTOPLN:	ld	hl,(CHCKBP)	; get pointer to checking buffer again
+	push	hl		;  and save it
+	xor	a
+	ld	(hl),a		; try filling it again
+	inc	hl
+	ld	(hl),a
+	ld	hl,12		; set for 12L
+	call	.VVV.V		;  and go use TECO's mover
+FSCRLN:	call	SETFT		; set up for finding cursor line
+	xor	a
+	ld	(hl),a		;  clearing NUMCHR (# chars found)
+	inc	hl
+	ld	(hl),a
+fs1:	call	SETFT		; re-set up for finding cursor line
+	dec	hl
+	ld	(hl),e		;  re-saving that BUSTRT value
+	ld	hl,(P)
+	ld	(LINPTR),hl	; save old line index
+	ld	a,h
+	or	l
+	jp	z,TRYTOP	; at top of page, quit this loop
+	ld	hl,-1		; get to start of previous text line
+	call	.VVV.V		;  using TECO's mover
+	ex	de,hl		; new P is returned in HL, move it to DE
+	ld	hl,(LINPTR)	; make HL contain
+	or	a
+	sbc	hl,de		;  only chars in -1L
+	ex	(sp),hl		; get checking buffer pointer
+	ld	a,(hl)
+	ex	(sp),hl
+	or	a		; is it already filled?
+	jr	z,fs2		; no, but always try filling it
+	jp	p,fs5		; no, but we're not trying to fill it
+	push	hl
+	ld	bc,(NUMCHR)
+	ld	hl,15
+	call	CPBCHL		; yes, but filled with enough chars?
+	pop	hl
+	jr	nc,fs5		; all filled up (NUMCHR >= 15)
+	call	CPBCHL		; would this line have more characters?
+	jr	nc,fs5		; no, don't try it (NUMCHR >= -1L)
+fs2:	ld	a,(BUSTRT)
+	or	a		; is this the first time through?
+	jr	z,fs3		; yes, leave it as a "short" line
+	ld	(NUMCHR),hl	; no, save # of characters in this line
+fs3:	ex	(sp),hl		; get checking buffer pointer again
+	push	hl
+	ld	a,-1
+	ld	(hl),a		; mark as tentatively used now
+	inc	hl
+	ld	(hl),a
+	inc	hl
+	ld	(BUINDX),hl	; set starting fill-in pointer
+	ld	bc,CCHAR
+	ld	(OUTCHR),bc	; and change the output routine
+	ld	a,(HTSIZE)	; get size of line in bytes
+	ld	b,a		;  into counter register
+	ld	a,SPACE
+fs4:	ld	(hl),a		; blank using spaces
+	inc	hl
+	djnz	fs4		;  the whole fill-in buffer
+	pop	hl
+	ex	(sp),hl		; save checking buffer ptr, restore char count
+fs5:	ld	a,(BUSTRT)
+	ld	(SVSTRT),a	; save starting value
+	ld	c,l		; move char count to BC
+	ld	b,h
+	ex	de,hl		; move new P back to HL
+	call	DOTEXT		; format a line
+	pop	hl		; get back checking buffer pointer
+	push	hl
+ if 1
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)
+	ld	a,b
+ else
+	inc	hl
+	ld	a,(hl)
+ endif
+	or	a		; does checking buffer line need setting?
+	ld	a,(BUSTRT)	;  get finishing line number
+	jp	p,fs6		; nope
+	ld	(hl),a		; yep, so save line number
+fs6:	ld	hl,2
+	add	hl,sp		; point to saved (by FCURLN) line number
+	cp	(hl)		; would we be at top?
+	jp	c,fs1		; branch if not
+	ld	a,(SVSTRT)
+	ld	(BUSTRT),a	; restore correct value
+
+SUBTTL	Check the checking buffer
+
+ccb1:	pop	hl		; get checking buffer pointer
+	ld	a,(hl)
+	inc	hl
+	or	a		; did we fill it?
+	jr	z,ccb2		; no, but we wanted to
+	jp	p,SCROUT	; no, and we didn't even try...
+	ld	a,(HLDFLG)
+	or	a		; yes, are we trying to fully hold screen?
+	jp	m,SCROUT	; we're fully holding, don't attempt to scroll
+	ld	c,(hl)		; not holding, save the BUSTRT value
+	inc	hl
+	ld	a,(BUSTRT)	; get ending BUSTRT value
+	sub	c		; calculate the buffered line number
+	ld	e,a
+ if 0
+	ld	d,0
+ else
+	sbc	a,a
+	ld	d,a
+ endif
+	call	MULHSZ		; find offset of the buffered line
+	ld	de,0		; start movement at 0
+	push	de		;  which is an offset of 0
+	jr	FNDMOV		; enter the move checking loop
+
+TRYTOP:	ld	hl,2
+	add	hl,sp
+	ld	a,(hl)
+	cpl			; set cursor line <0 if first time through
+	ld	(hl),a
+ if 1
+	inc	hl
+	ld	a,(hl)
+	cpl
+	ld	(hl),a
+ endif
+	or	a
+	jp	p,ccb1		; second time, always try to match lines
+	ld	hl,(NUMCHR)
+	ld	bc,15
+	call	CPHLBC		; first time, did we get enough chars?
+	jr	nc,ccb1		; got enough, so check for a match
+NOMOVE:	pop	bc		; junk the stack item (ptr to checking buffer
+ccb2:	pop	bc		;  or offset)
+	push	bc		; get cursor line and save it again
+ if 1
+	ld	a,b
+ else
+	ld	a,c
+ endif
+	or	a		; should we try another way (<0 cursor line)?
+	jp	m,FTOPLN	; yep, so go try that other way...
+	jp	SCROUT		; nope, just punt
+
+SUBTTL	Attempt to scroll the screen
+
+fmv0:	pop	de
+fmv1:	pop	hl
+	pop	bc
+ if 1
+	call	NEGBC		; reverse movement number
+ else
+	ld	a,c
+	cpl
+	ld	c,a
+ endif
+	push	bc
+	ex	de,hl
+	call	NEGHL		; and reverse movement offset
+	ex	de,hl
+	ld	a,d
+	or	a
+	jp	m,FNDMOV	; now negative, try it
+	ld	a,c
+	cp	12+1		; now positive, should we continue?
+	jr	nc,NOMOVE	; nope, can't find a matching line
+	pop	bc
+ if 1
+	inc	bc
+ else
+	inc	c
+ endif
+	push	bc		; go 1 place further
+	push	hl
+	ld	hl,(HTSIZE)
+	ld	h,0
+	add	hl,de		; in both places
+	ex	de,hl
+	pop	hl
+FNDMOV:	push	hl
+	or	a
+	adc	hl,de		; build offset pointer for this try
+	jp	m,fmv1		; below map, don't try it
+	ld	bc,(MAPPTR)
+	add	hl,bc		; make buffered line pointer absolute
+	ld	bc,(TXSTOR)
+	call	CPHLBC		; is this offset out of the screen?
+	jr	nc,fmv1		; too far out, go try another move
+	push	de
+	ex	de,hl
+	ld	hl,(CHCKBP)	; get a pointer to check buffer
+	inc	hl		;  skipping the flag word
+	inc	hl
+	ld	a,(HTSIZE)	; get line size in bytes
+	ld	b,a		;  into counter reg
+fmv2:	ld	a,(de)		; get byte from the screen map
+	ld	c,a
+	inc	de
+	and	NOT 200q	; and remove any flag bit(s)
+	cp	(hl)		; does check match screen?
+	inc	hl
+	jr	z,fmv3		; yes, and exactly at that
+	ld	a,c
+	cp	200q		; no, was that character "forgotten"?
+	jr	nz,fmv0		; nope, a true mismatch...
+fmv3:	djnz	fmv2		; loop
+	pop	de
+	pop	hl
+
+SUBTTL	Do the screen scrolling
+
+DOMOVE:	pop	de		; get the movement amount
+	ld	c,0		; set cursor to column 0
+	ld	a,(VTSIZE)
+	dec	a
+	ld	(BUSTRT),a	; set last screen line
+	ld	hl,SCUSEQ	; sequence to raise screen
+	ld	a,d		; check that move count
+	or	e
+	jr	z,SCROUT	; no movement, so quit
+	ld	a,d
+	or	a
+	jp	p,mv1		; assumption right, moving screen up
+	push	hl
+	ld	a,(CRTYPE)	; moving down, get the scope type index
+	ld	hl,SCDSEQ
+	call	ADDHLA
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ld	a,(hl)
+	cp	200q		; really a sequence there?
+	pop	hl
+	jr	z,SCROUT	; nope, just punt...
+	ld	hl,SCDSEQ	; sequence to lower screen
+	xor	a
+	ld	(BUSTRT),a	; fix to lower screen
+	push	de
+	ex	de,hl
+	call	NEGHL		; make count positive
+	ex	de,hl
+	jr	mv7
+mv1:	push	de
+mv7:	push	de
+	call	DOSEQ		; position the screen
+	pop	de
+	dec	de
+	ld	a,d		; TODO: use djnz for this!
+	or	e
+	jr	nz,mv7		;  the correct number of times
+	pop	de		; restore the (signed) movement amount
+	call	MULHSZ		; calc offset to start move from
+	ld	a,h
+	or	a		; check the move direction
+	jp	m,mv4		; branch if to move internal map down
+
+	ld	de,(MAPPTR)	; dst pointer to start of map
+	add	hl,de		; src is offset within map (from start)
+	push	hl
+	ld	c,l
+	ld	b,h
+	ld	hl,(TXSTOR)	; get pointer to end of map
+	or	a
+	sbc	hl,bc		; compute count
+	ld	c,l
+	ld	b,h
+	pop	hl
+	ldir			; shift map
+	ld	hl,(TXSTOR)	; get again pointer to end of map
+	jr	mv5		; fill remainder of map with blanks
+
+mv4:	ld	de,(TXSTOR)	; dst is end of map
+	add	hl,de		; src is offset within map (from end)
+	push	hl
+	ld	bc,(MAPPTR)
+	or	a
+	sbc	hl,bc		; compute count
+	ld	c,l
+	ld	b,h
+	pop	hl
+	dec	hl
+	dec	de
+	lddr
+	ld	hl,(MAPPTR)
+	ex	de,hl
+mv5:	or	a
+	sbc	hl,de
+	dec	hl
+	ld	c,l
+	ld	b,h
+	ex	de,hl
+	call	BLANK		; fill remainder with blanks
+
+SUBTTL	Find mark'd region, output screen image
+
+SCROUT::pop	bc		; pop that junk stack item
+	call	SETRT		; set up for the real output
+	pop	hl
+	ld	(P),hl		; refix pointer
+	ld	de,(TXSTOR)
+	add	hl,de		; compute cursor pointer
+	push	hl		;  and save it
+	ld	hl,(MAPPTR)
+	ld	(BUINDX),hl	; init index into the map
+	ld	hl,(LINPTR)	; get starting point of text
+	inc	hl		;  make it starting point +1
+	ld	(TOPDOT),hl	;   and save it
+	ex	de,hl
+	ld	hl,(ZZ)		; get end of text
+	or	a
+	sbc	hl,de		;  find amount of text to do
+	ex	(sp),hl		;   and save it
+	push	hl		;    above cursor pointer
+	ld	a,(CRTYPE)	; get the scope type
+	ld	hl,(MONSEQ)
+	call	ADDHLA
+	ld	a,(hl)
+	cp	200q		; does the mark'd region feature exist?
+	jr	z,so2		; nope, so don't try for it...
+	ld	hl,(MRKFLG)	; get "mark" if any
+	ld	a,h
+	or	l
+	jr	z,so2		; none
+	dec	hl		; one, make "mark" less one
+	ld	de,(TXSTOR)
+	add	hl,de		;  and absolute
+	pop	de
+	push	de
+	ld	(MRKHGH),de	; save high limit of mark'd region
+	call	CPDEHL		; was that really the high limit?
+	jr	nc,so1		; yes
+	ld	(MRKHGH),hl	; no, this is the high limit
+	pop	hl		;  and this is the real low limit
+	push	hl
+so1:	ld	(MRKLOW),hl	; save low limit of mark'd region
+so2:	pop	hl		; get cursor pointer
+	ld	(CURPOS),hl	; set position of cursor
+	ex	(sp),hl		; save it and get amount for text to do
+	ld	c,l
+	ld	b,h
+	ld	hl,(LINPTR)	; get starting point of text
+	call	DOTEXT		; now really update the screen
+	pop	hl		; get cursor position in text buffer
+	ld	a,(VTSIZE)
+	dec	a
+	ld	(BUSTRT),a	; preset cursor at lower
+	ld	a,(HTSIZE)
+	dec	a		;  right of screen
+	ld	c,a
+	ld	de,(CURABS)
+	ld	a,d
+	or	e		; did we find the cursor?
+	jr	z,so3		; no
+	ld	a,(CURLIN)
+	ld	(BUSTRT),a	; set the line for cursor
+	ld	a,(CURCOL)
+	ld	c,a		; and set the column
+	ld	de,(P)
+	ld	a,d
+	or	e		; cursor at start of text buffer?
+	jr	z,so3		; yes, can't be between CR/LF (no prior)
+	push	hl
+	ld	hl,(ZZ)
+	call	CPDEHL		; cursor at end of text buffer?
+	pop	hl
+	jr	nc,so3		; yes, can't be between CR/LF (no current)
+	ld	a,(hl)
+	cp	LF		; else check for current being a LF
+	jr	nz,so3		; not true
+	dec	hl
+	ld	a,(hl)
+	cp	CR		; true, check for prior being a CR
+	jr	nz,so3		; not true either
+	inc	hl		; all true, correct text pointer
+	inc	hl
+	ld	a,LFDSYM	; set between CR and LF symbol
+	call	VTCHAR		;  and go output that symbol
+	dec	c		; back up the column number
+so3:	call	SETCUR		; set the final cursor position
+
+SUBTTL	All done, finish up
+
+FINISH:	ld	a,(GRPON)
+	or	a		; did we leave graphic mode turned on?
+	ld	hl,GOFSEQ	; yes, set sequence to turn it off
+	call	nz,DOTYPE	;  and go do it
+	ld	a,(MRKON)
+	or	a		; did we leave mark'd region turned on?
+	ld	hl,MOFSEQ	; yes, set sequence to turn it off
+	call	nz,DOTYPE	;  and go do it
+	ld	a,-1
+	ld	(INITFL),a	; now we know what's on the screen
+SCRDNE::call	TYPEBC		; force out any partial buffer
+	xor	a
+	ld	(OUTDNE),a	; clear terminal output flag
+	ret			; finally we can exit
+
+BLANK:	ld	a,b		; check count
+	or	c		; zero?
+	ret	z		; yes, return
+	ld	(hl),SPACE	; store space
+	dec	bc
+	ld	a,b
+	or	c		; just one byte?
+	ret	z		; yes, return
+	ld	e,l
+	ld	d,h
+	inc	de
+	ldir			; fill the rest by copying
+	ret			; and return
+
+SUBTTL	Output some text
+
+; DOTEXT - Output some text.
+;
+;	BC =  character count
+;	HL -> text buffer (relative TXSTOR)
+
+DOTEXT:	ld	de,(TXSTOR)
+	add	hl,de		; make text pointer absolute
+	push	bc		; save the character count
+	;or	a		; clear CY for not overprint (from the 'add')
+	jp	dt10		;  and go start doing that text...
+
+dt1:	push	hl		; save text pointer
+	ld	a,b
+	and	177q		; strip sign bit
+	add	a,a		; make word offset
+	ld	hl,CNV8BT
+	call	ADDHLA		; index into table
+	ld	a,(hl)		; get the conversion character pair
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ld	a,h
+	or	a
+	ld	de,"<>"		; set trailing/leading for compose sequence
+	jp	p,dt2		; it is a compose sequence pair
+	res	7,h		; it is a hex pair, remove the hex flag
+	ld	de,"[]"		; set trailing/leading for hex pair
+dt2:	ex	(sp),hl		; restore text pointer, save seq/hex pair
+	ld	a,e		; get the leading character
+	call	dt3		;  and go output it
+	ex	de,hl
+	ex	(sp),hl		; save trailing/leading, get seq/hex pair
+	ex	de,hl
+	ld	a,e		; get the first character of the pair
+	call	$OUTC		;  and go output it
+	ld	a,d		; get the second character of the pair
+	call	$OUTC		;  and go output it
+	pop	de
+	ld	a,d		; get the trailing character
+	ld	de,dt17		; set a return address to continue processing
+	push	de
+dt3:	ld	b,a
+	ld	a,(SEEALL)
+	or	a		; seeing all?
+	ld	a,b
+	jp	p,$OUTC		; no
+	and	17q		; yes, convert to the "see all" symbol
+$OUTC:	push	de
+	push	hl
+	ld	de,(TEMP2)
+	call	$OUTCHR		; go output the character and exit
+	ld	(TEMP2),de
+	pop	hl
+	pop	de
+	ret
+
+dt5:	pop	de
+	push	de
+	ld	a,d
+	or	e		; more character(s) coming?
+	push	de		; save >=0 flag
+	ld	e,RETSYM	; assume seeing all, set the CR symbol
+	jr	nz,dt6		; yep, check for LF next
+	push	hl		; nope, copy current character +1 pointer
+	push	bc
+	ld	bc,(TXSTOR)
+	or	a
+	sbc	hl,bc		; and make it relative
+	ld	bc,(ZZ)
+	call	CPHLBC		; are we at the end of the buffer?
+	pop	bc
+	pop	hl
+	jr	c,dt8		; not at end, so no overprint
+	jr	dt7		; at end, call it overprint
+
+dt6:	ld	a,(hl)
+	cp	LF		; is next a LF?
+	jr	z,dt8		; it is LF, all is OK
+dt7:	inc	e		; not LF, set the overprint CR symbol
+	ex	(sp),hl
+	call	CPLHL		;  and flag overprint with < 0 flag
+	ex	(sp),hl
+dt8:	ld	a,(SEEALL)
+	or	a		; really seeing all?
+	ld	a,e
+	call	m,dt36		; yes, go output [overprint] CR symbol if we can
+	call	dt37		; go set highest column number
+	ex	(sp),hl
+	add	hl,hl		; what does that flag say (CY=1 if overprint)?
+	pop	hl
+dt10:	ld	c,0		; reset column counter (keeping CY flag)
+	ld	de,(BUINDX)
+	ld	(TEMP2),de	; reset map pointer
+	jr	nc,dt17		; if CY=0 then not overprint, just continue
+	ld	a,(SEEALL)
+	or	a		; it is overprint, seeing all?
+	jp	m,dt22		; yes, go to a new line
+	ld	a,(OVRPOS)
+	or	a		; else is this a continuation overflow line?
+	jp	p,dt17		; nope, just continue
+	jr	dt15		; yep, start the line with OVRSYM again...
+
+dt11:	ld	b,a
+	push	hl
+	ld	a,c		; get the current column
+	add	4		;  and fudge for a 4-character representation
+	ld	hl,HTSIZE
+	cp	(hl)		; about to overflow?
+	pop	hl
+	jp	c,dt1		; nope
+	dec	hl		; yep, back up so we see the character again
+dt12:	ld	a,(hl)
+	cp	CR		; avoid sequence if overflow on CR
+	jr	z,dt19		; branch if CR
+	ld	a,(ETYPE+1)
+	bit	T1$TRU,a	; truncating overflow lines?
+	ld	a,OVRSYM	; set the overflow symbol
+	jr	z,dt13		; no, display overflow on next line
+	inc	hl		; yes, eat the character
+	call	dt36		; output overflow symbol if needed
+	call	dt38		; go update OVRSYM position
+	jr	dt17		;  then continue
+
+dt13:	ex	(sp),hl
+	inc	hl		; remember to get the character again
+	ex	(sp),hl
+	ld	b,a
+	ld	a,(SEEALL)
+	or	a		; seeing all?
+	ld	a,b
+	call	m,$OUTC		; yes, put overflow symbol at line's end
+	call	dt37		; go set highest column number
+	ld	c,0		; simulate Carriage Return
+	call	NEWLIN		;  and go to the next line
+	ld	(TEMP2),de
+	jp	c,dt33		; branch if at bottom of screen
+	ld	a,(OVRPOS)
+	dec	a
+	ld	(OVRPOS),a	; indicate continuation overflow line
+dt15:	ld	a,OVRSYM	; set overflow symbol for continuation line
+	call	$OUTC		;  and go output it
+	ld	a,(SEEALL)
+	and	177q		; follow it with space or NUL symboL
+dt16:	call	$OUTC		; output a character
+dt17:	ld	de,(CURPOS)
+	call	CPDEHL		; is this where the cursor belongs?
+	jr	nz,dt18		; branch if not
+	ld	de,(TEMP2)
+	ld	(CURABS),de	; save the map position
+	ld	a,(BUSTRT)
+	ld	(CURLIN),a	; save the line number
+	ld	a,c
+	ld	(CURCOL),a	; save the column number
+	push	hl
+	ld	hl,HTSIZE
+	cp	(hl)		; is the column number illegal?
+	pop	hl
+	jr	c,dt18		; nope
+	ld	a,(HTSIZE)
+	dec	a
+	ld	(CURCOL),a	; yep, so fix it
+dt18:	ex	(sp),hl
+	dec	hl		; knock down character count
+	ld	a,h
+	or	a
+	ex	(sp),hl
+	jp	m,dt31		; branch if no more, go do end of screen
+	ld	a,(HTSIZE)
+	dec	a
+	dec	a
+	dec	a
+	cp	c		; about to overflow?
+	jp	c,dt12		; branch if yes
+dt19:	ld	a,(hl)		; get a byte of text
+	inc	hl
+	or	a
+	jp	m,dt11		; it's in the "negative" range...
+
+	cp	DEL		; is it DEL?
+	jr	z,dt27		; branch if yes (treat as control char)
+	cp	SPACE		; is it special?
+	jr	nc,dt16		; branch if not
+	cp	TAB		; is it a HT?
+	jr	z,dt25		; branch if it is
+	jr	c,dt27		; branch if must be regular control char
+	cp	CR		; is it a CR?
+	jp	z,dt5		; yes, go process CR
+	jr	nc,dt27		; branch if > CR, may be ESC...
+	sub	LF		; A = 0 for LF, 1 for VT, 2 for FF
+	add	a,a		; A = 0 for LF, 2 for VT, 4 for FF
+	ld	b,a
+	ld	a,(SEEALL)
+	or	a		; seeing all?
+	ld	a,b
+	jp	p,dt23		; no
+	add	a,2		; yes, A = 2 for LF, 4 for VT, 6 for FF
+	push	bc		; save current column
+	inc	c
+	dec	c		; at left margin?
+	jr	nz,dt20		; nope, try to output the symbol
+	ld	b,a
+	ld	a,(RTMOST)
+	or	a		; yep, was anything output on this line?
+	ld	a,b
+	jr	z,dt20		; nothing ever output, so try the symbol
+	cp	LFDSYM		; something output, is it LF?
+	jr	z,dt21		; just go to the new line if LF
+	call	NEWLIN		; VT or FF, go to the next line
+	ld	(TEMP2),de
+	pop	bc		; restore correct current column (a zero...)
+	jp	c,dt33		; branch if at bottom of screen
+	push	bc		; re-save correct current column (a zero...)
+dt20:	call	dt36		; go output the symbol if we can
+	call	dt37		; go set highest column number
+dt21:	pop	bc		; restore to correct current column
+dt22:	ld	a,0		; only do a single new line
+dt23:	inc	a
+	ld	b,a
+dt24:	call	NEWLIN		; handle a new scope line
+	jr	c,dt33		; branch if at bottom of screen
+	djnz	dt24		; keep count for VT's and FF's
+	ld	(TEMP2),de
+	jp	dt17		; branch if done with char
+
+dt25:	ld	a,(SEEALL)	; get starting space
+	or	a		; check seeing all
+	jp	p,dt26		; not seeing all, use the space
+	ld	a,TABSYM	; seeing all, use HT symbol initially
+dt26:	call	$OUTC		; output the character
+	ld	a,c
+	and	7		; at a TAB stop?
+	jp	z,dt17		; done with the TAB if so
+	ld	a,(HTSIZE)
+	dec	a
+	dec	a
+	dec	a
+	cp	c		; else about to overflow line?
+	jp	c,dt17		; yes, quit
+	ld	a,(SEEALL)	; follow with space or NUL symbol
+	res	7,a
+	jr	dt26		; and loop...
+
+dt27:	ld	e,'$'		; guess at ESC (use "$")
+	ld	b,a
+	ld	a,(SEEALL)
+	or	a		; seeing all?
+	ld	a,b
+	jp	p,dt28		; no
+	ld	e,ESCSYM	; yes, use this symbol for ESC
+dt28:	cp	ESC		; good guess?
+	jr	z,dt30		; yes, ESC goes as specified
+	add	a,100q		; no, put character into range
+	and	177q		;  and mask it for safety (DEL case)
+	ld	e,a		; save modified character
+	ld	a,(SEEALL)
+	or	a		; seeing all?
+	ld	a,'^'		; set up arrow as control character flag
+	jp	p,dt29		; no
+	ld	a,CTLSYM	; yes, use the control char flag symbol
+dt29:	call	$OUTC		; output control character flag
+dt30:	ld	a,e		; get the character back
+	jp	dt16		;  and continue with modified character
+
+dt31:	ld	de,(TXSTOR)
+	or	a
+	sbc	hl,de		; make text pointer relative again
+	ex	de,hl
+	ld	hl,(ZZ)
+	call	CPDEHL		; at end of buffer now?
+	ex	de,hl
+	jr	c,dt33		; nope
+	ld	a,(FFFLAG)
+	or	a		; does buffer end with a FF?
+	ld	a,EOBSYM	; guess at no FF
+	jr	z,dt32		; no, set end of buffer w/o FF symbol
+	inc	a		; yes, set end of buffer w/ FF symbol
+dt32:	call	dt36		; go output end of buffer symbol if we can
+	ld	a,(EOFLAG)
+	or	a		; at end of file now?
+	jr	z,dt33		; nope
+	ld	a,EOBSYM	; yep, set end of buffer symbol
+	call	dt36		;  and go output it if we can
+dt33:	pop	af		; drop char count
+	ld	a,(BUSTRT)
+	push	af		; save ending line #
+	ld	a,(HLDFLG)
+	or	a		; are we fully holding the screen?
+	jp	m,dt34		; yes, never use erase to end-of-screen
+	ld	a,(SCROLN)
+	or	a		; are we in scrolling mode?
+	jr	nz,dt34		; yes, can't use erase to end-of-screen
+	ld	a,(CRTYPE)	; else get the scope type
+	ld	hl,EOSSEQ
+	call	ADDHLA
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	or	h		; does EOS sequence exist?
+	jr	z,dt34		; no
+	ld	a,(hl)
+	cp	200q		; really?
+	jr	nz,dt35		; yes, so go use it
+dt34:	call	NEWLIX		; call to blank one line
+	jr	nc,dt34		; loop if more to do...
+	pop	af
+	ld	(BUSTRT),a	; done, restore original ending line #
+	ret			;  and exit
+
+dt35:	pop	hl		; junk ending line #
+	ld	hl,EOSSEQ	; set EOS sequence for blanking
+	ld	de,(TXSTOR)	; point to end of screen map
+	jp	$OUTBLN		; call blanker for rest of screen, then exit
+
+dt36:	ld	b,a
+	ld	a,(OVRPOS)	; get current OVRSYM position +1
+	dec	a		; find real position (none & continuation < 0)
+	dec	a
+	cp	c		; are we at or past OVRSYM?
+	ld	a,b
+	ret	c		; yes, can't output more on this line
+	jp	$OUTC		; no, output the character, then exit
+
+dt37:	ld	a,(RTMOST)
+	cp	c		; check rightmost column on line
+	ret	nc		; exit if not at it
+	ld	a,c
+	ld	(RTMOST),a	; else save highest for clearing remainder
+	ret			;  and exit
+
+dt38:	ld	a,(OVRPOS)
+	cp	c		; a new OVRSYM position?
+	ret	nc		; nope, just continue
+	ld	a,c
+	ld	(OVRPOS),a	; yep, set the new higher position
+	ret
+
+SUBTTL	Go to a new line
+
+; NEWLIN - Process end of line, go to the next line.
+;
+;	C =  column #
+;
+; Returns:
+;	DE -> new line in map
+;
+;	if CY=0 then not beyond bottom of screen
+;	if CY=1 then beyond bottom of screen
+
+NEWLIN:	push	hl
+	push	bc		; save column #
+	push	af		; save accum (char)
+nl1:	ld	hl,(BUINDX)	; calculate end of
+	ld	a,(HTSIZE)
+	call	ADDHLA		;  line pointer
+	ld	de,(TXSTOR)
+	call	CPDEHL		; are we off end of screen map?
+	jr	nc,nl2		; nope
+	ex	de,hl		; yep, reset to within map
+nl2:	ex	de,hl
+	ld	hl,EOLSEQ	; set sequence to clear only this line
+	call	$OUTBLN		;  and erase the remainder of line if any
+	ld	(BUINDX),de	; update to new line in map
+	ld	hl,BUSTRT
+	inc	(hl)		; and go to next line #
+	ld	hl,0
+	ld	(OVRPOS),hl	; no OVRSYM on new line yet
+	ld	(RTMOST),hl	; clear rightmost column for new line
+	ex	de,hl		; set new line's map pointer
+	ld	c,0		;  and start from column 0
+nl3:	ex	de,hl
+	ld	hl,2
+	add	hl,sp
+	ld	a,c
+	cp	(hl)		; up to old column position?
+	ex	de,hl
+	jr	c,nl5		; nope, output some fill
+nl4:	pop	af
+	ld	b,a
+	call	OFFSCR		; compare #lines vs line#
+	ld	a,b		;  not off screen, exit CY=0
+	ex	de,hl		;  off screen, exit CY=1
+	pop	bc		; restore column #
+	pop	hl
+	ret			; exit with CY flag indication
+
+nl5:	call	OFFSCR		; already off screen?
+	jr	c,nl4		; yes, forget it
+	ld	a,(SEEALL)	; get space or NUL symbol
+	res	7,a		;  strip flag bit
+	ex	de,hl
+	call	$OUTCHR		;   and output it
+	ex	de,hl
+	jr	nl3		; go check again...
+
+OFFSCR:	push	hl
+	ld	hl,VTSIZE
+	ld	a,(BUSTRT)
+	cp	(hl)		; line# < #lines?
+	ccf			; not off screen, exit CY clear
+	pop	hl		; off screen, exit with CY set
+	ret			; exit with CY flag indication
+
+; NEWLIX - Special process end of line for blanking rest of screen.
+;
+;	C =  column #
+;
+; Returns:
+;	DE -> new line in map
+;	BC =  0 (column #)
+;
+;	if CY=0 then not beyond bottom of screen
+;	if CY=1 then beyond bottom of screen
+
+NEWLIX:	push	hl
+	ld	hl,0		; new next column # is zero
+	push	hl
+	push	af		; save accum
+	jr	nl1		; now go do it
+
+SUBTTL	Output a character
+
+; VTCHAR - Real output of a character.
+;
+;	A  =  character
+;	DE -> map
+;	C  =  column #
+;	HL -> text (+1)
+;
+; Returns:
+;	DE -> map (updated)
+;	C  =  column # (updated)
+
+VTCHAR:	push	de
+	ld	b,a		; save char in reg B
+	call	MARKED		; within marked region?
+	pop	de
+	jr	nc,vtc1		; no
+	set	7,b		; within mark'd region, flag it
+vtc1:	ld	a,(de)
+	inc	de
+	cp	b		; are characters the same?
+	jr	z,FCHAR		; branch if yes, don't send it!
+	ld	hl,PRELIN
+	ld	a,(BUSTRT)
+	cp	(hl)		; at correct line?
+	jr	nz,vtc4		; no, do direct cursor addressing
+	ld	hl,PRECOL
+	ld	a,c		; yes, get desired column #
+	sub	(hl)		;  and find delta change
+	jr	z,vtc5		; absolutely correct, just do character output
+	push	de		; else save bumped map position
+	ld	e,a
+	ld	a,(CRTYPE)	; get the scope type
+	ld	hl,POSTBL
+	call	ADDHLA
+	ld	a,(hl)
+	cp	e		; within range for the speed-up?
+	jr	c,vtc3		; no, do direct addressing
+	pop	hl		; yes, get back bumped map position
+	push	hl
+	dec	hl
+	ld	(hl),b		; and store character in the map
+	ld	a,c
+	sub	e		; back up the column number
+	ld	c,a
+	ld	d,0
+	or	a
+	sbc	hl,de		; back up the map pointer
+vtc2:	ld	b,(hl)		; get back a character from map
+	inc	hl
+	push	hl
+	call	vtc6		; output it
+	pop	hl
+	dec	e
+	jr	nz,vtc2		; and loop...
+	ld	b,(hl)
+
+vtc3:	pop	de		; restore bumped map position
+vtc4:	push	bc
+	call	SETCUR		; position the cursor
+	pop	bc
+
+vtc5:	dec	de
+	ld	a,b
+	ld	(de),a		; store the character
+	inc	de
+vtc6:	push	de
+	call	MRKATR		; turn mark'd region on/off accordingly
+	call	GRATTR		; turn graphic on/off accordingly
+	ld	a,b
+	call	TYPEBF		; send the character
+	pop	de
+	ld	a,(PRECOL)
+	inc	a		; indicate cursor moved 1 to the right
+	ld	(PRECOL),a
+
+; FCHAR - Fake output of a character.
+;
+; Input:   C = column #
+;
+; Returns: C = column # (updated)
+
+FCHAR:	inc	c		; advance column number
+	ret			;  then exit
+
+; CCHAR - Buffer alignment output of a character.
+;
+;	A  =  character
+;	[DE]HL -> checking buffer
+;	C  =  column #
+;
+;	call	CCHAR
+;
+;	[DE]HL -> checking buffer (updated)
+;	C  =  column # (updated)
+
+CCHAR:	ld	(de),a		; save character in checking buffer
+	inc	de
+	jr	FCHAR		; go advance column and exit
+
+; MARKED - Return CY set if text pointer is within the mark'd region
+;
+; Input:   HL -> text
+;
+; Returns: CY flag as indicator.
+;          Clobbers A, DE.
+
+MARKED:	ld	de,(MRKHGH)
+	call	CPDEHL		; above mark'd region?
+	ccf
+	ret	nc		; yes, return CY clear
+	ld	de,(MRKLOW)	; below the mark'd region?
+	jp	CPDEHL		; return CY clear if yes
+
+; MRKATR - Output mark on/off sequence according to char and current
+;          mark state
+
+MRKATR:	ld	e,0		; guess at desiring mark'd region off (0)
+	ld	a,b
+	or	a		; char flagged?
+	jp	p,m1		; no
+	res	7,b		; flagged, trim it back again
+	ld	e,-1		; we want mark'd region on
+m1:	ld	hl,MRKON
+	ld	a,(hl)
+	cp	e		; conditioned for mark'd region?
+	ret	z		; yes, just exit
+	cpl			; no, flip the flop
+	ld	(hl),a
+	ld	hl,MOFSEQ	; guess at turning off mark'd region
+	or	a
+	jr	z,m2		; mark'd region now off, so turn it off
+	ld	hl,MONSEQ	; mark'd region now on, set to turn it on
+m2:	jp	DOTYPE		; go output the mark'd region on/off sequence
+
+; GRATTR - Output graphics on/off sequence according to char and current
+;          graphics state
+
+GRATTR:	ld	e,0		; guess at desiring graphics off (0)
+	ld	a,b
+	cp	SPACE		; normal character?
+	jr	nc,g1		; yes
+	ld	a,(CRTYPE)	; no, get the scope type
+	ld	hl,GRPTBL
+	call	ADDHLA		; find index into correct symbol table
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ld	a,b
+	call	ADDHLA
+	dec	hl
+	ld	b,(hl)		; get the correct graphics character
+	ld	e,-1		; we want graphics on
+g1:	ld	hl,GRPON
+	ld	a,(hl)
+	cp	e		; conditioned for not graphics?
+	ret	z		; yes, just continue
+	cpl			; no, flip the flop
+	ld	(hl),a
+	ld	hl,GOFSEQ	; guess at turning off graphics
+	or	a
+	jr	z,g2		; graphics now off, so turn it off
+	ld	hl,GONSEQ	; graphics now on, set to turn it on
+g2:	jp	DOTYPE		; go output the graphics on/off sequence
+
+SUBTTL	Blank remainder of line/screen
+
+; VTBLNK - Real output blank rest of line.
+;
+;	DE =  map address to stop at
+;	C  =  column #
+;	HL -> clearing sequence
+
+VTBLNK:	push	bc		; save
+	push	de		;  work
+	push	hl		;   regs
+	ld	hl,RTMOST
+	ld	a,c
+	cp	(hl)		; check for rightmost used column
+	jr	nc,vtb1		; reg C is right
+	ld	c,(hl)		; else update reg C
+vtb1:	ld	hl,(BUINDX)	; get address of current line
+	ld	b,0
+	add	hl,bc		; point to where we are in buffer
+	ex	de,hl
+	or	a
+	sbc	hl,de		; compute length of block to clear
+	jr	z,vtb6		; we're at end
+	jr	c,vtb6		;  or beyond
+	ex	de,hl		; put length in DE and buffer pointer back in HL
+	ld	b,0		; guess at off the end of screen
+	call	OFFSCR		; really off the screen?
+	jr	c,vtb2		; yes
+	set	0,b		; no, flag to (maybe) do clearing sequence once
+vtb2:	ld	a,(hl)
+	cp	SPACE		; is this a blank already?
+	jr	z,vtb3		; yes
+	ld	(hl),SPACE	; no, set it to a blank
+	set	1,b		; and update flag
+vtb3:	inc	hl
+	dec	de
+	ld	a,d
+	or	e		; are we at end yet?
+	jr	nz,vtb2		; no, loop
+	pop	hl		; get clearing sequence
+	push	hl
+	ld	a,b
+	cp	3		; screen clearing needed?
+	call	z,DOSEQ		; yes, do it (end colunm in reg C)
+vtb6:	pop	hl		; restore
+	pop	de		;  work
+	pop	bc		;   regs
+	ret			; exit
+
+; FBLNK - Fake blank rest of line (for buffer alignment).
+
+FBLNK:	ld	hl,FCHAR
+	ld	(OUTCHR),hl	; reset to fake output routine
+	ret			;  and exit
+
+SUBTTL	Set subroutine addresses, etc.
+
+; Set subroutine addresses, etc.
+;
+;	E  =  original BUSTRT value
+;	HL -> into BUSTRT, NUMCHR @ NUMCHR
+
+SETFT:	ld	hl,FCHAR	; buffer alignment subroutines
+	ld	de,FBLNK
+	jr	set1
+
+SETRT:	ld	hl,VTCHAR	; real output subroutines
+	ld	de,VTBLNK
+set1:	ld	(OUTCHR),hl	; set "output a character" routine
+	ex	de,hl
+	ld	(OUTBLN),hl	; set "process end of line" routine
+	ld	hl,WCLEAR
+	ld	bc,WSETSZ
+	call	CLRMEM		; clear variables
+	ld	hl,BUSTRT
+	ld	e,(hl)		; save original BUSTRT value
+	ld	(hl),0		; then clear current line number
+	inc	hl		; exit pointing at NUMCHR
+	ret
+
+SUBTTL	Do sequences
+
+; DOSEQ - Do some sequence after positioning cursor.
+;
+;	C  =  column #
+;	HL -> sequence
+
+DOSEQ:	call	SETCUR		; set up the cursor
+
+; DOTYPE - Do some sequence.
+;
+;	HL -> sequence
+;
+;	Preserves BC, DE (assuming TYPEBF preserves them!)
+
+DOTYPE::push	hl		; save HL
+	ld	a,(CRTYPE)
+	call	ADDHLA		; find the sequence's pointer
+	ld	a,(hl)		;  and get the real pointer
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	or	h
+	jr	z,cur4
+typ1:	ld	a,(hl)		; get a character
+	inc	hl
+	cp	200q		; the ending 200q?
+	jr	z,cur4		; yes
+	push	hl
+	call	TYPEBF		; else buffer it
+	pop	hl
+	jr	typ1		;  and continue
+
+SUBTTL	Position the cursor
+
+; SETCUR - Position the cursor.
+;
+;	C = column #
+
+SETCUR:	push	hl		; save HL
+	ld	a,(BUSTRT)	; get line (row) number
+	ld	b,a
+	ld	hl,PRELIN
+	cp	(hl)		; is this the right line?
+	jr	nz,cur2		; branch if not, must set cursor
+	ld	a,(PRECOL)
+	cp	c		; is this the right column?
+	jr	z,cur4		; branch if so, no need to position
+cur2:	push	bc
+	push	de
+	call	DIRECT		; call for direct cursor addressing
+	pop	de
+	pop	bc
+	ld	a,b
+	ld	(PRELIN),a	; save cursor pos on screen
+	ld	a,c
+	ld	(PRECOL),a	; both line (row) and column
+cur4:	pop	hl		; restore HL
+	ret			;  then exit
+
+SUBTTL	Multiply by horizontal size
+
+; HL = DE * HTSIZE
+
+MULHSZ:	ld	a,(HTSIZE)	; get the multiplier
+	ld	hl,0
+next:	or	a
+	ret	z
+	rra
+	jr	nc,shift
+	add	hl,de
+shift:	sla	e
+	rl	d
+	jr	next
+
+SUBTTL	Handle :W commands (parameter read/set)
+
+cmw2:	jp	z,cmw3		; setting "see all" (+3)
+	sub	4		; "mark" (+4)?
+	jp	z,cmw4
+	dec	a		; "hold" (+5)?
+	jr	z,cmw5
+	dec	a		; "top" (+6)?
+	jr	z,cmw6
+	dec	a		; "scrolled region" (+7)?
+	ret	nz		; no, *reserved* (+8. to +255.) - nop
+				; setting "scrolled region" (+7)
+	IF	SCROLL
+
+	push	de		; save new scrolled region size
+	ex	de,hl
+	ld	bc,(SCROLN)
+	ld	b,0
+	call	CPBCHL		; is this call really changing anything?
+	jr	z,cmw71		; nope, just go read the old value...
+	dec	hl
+	ld	a,h
+	or	l		; is the new size one?
+	inc	hl
+	jr	z,cmw71		; yep, that's an error
+	ld	a,(CRTYPE)	; get the scope type
+	ld	hl,CONSEQ
+	call	ADDHLA
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ld	a,(hl)
+	cp	200q		; does the feature exist?
+	jr	z,cmw71		; nope, we can't do it
+	ld	hl,(VTSIZE)	; get current screen height
+	ld	h,0
+	add	hl,bc		; and form real total screen height
+	pop	bc
+	push	bc
+	or	a
+	sbc	hl,bc		; find new non-scrolled size
+	ld	(M),hl		; set new size for non-scrolled area
+	ex	de,hl
+	ld	hl,2		; the calling argument is 2 for height change
+	call	RESIZE		; now go change the screen's height
+ if 0
+	ld	hl,(VTSIZE)
+	ld	h,0
+	ld	de,(M)
+	call	CPDEHL		; did we get what we asked for?
+	jr	nz,cmw71	; nope
+ else
+	jr	nc,cmw71	; we did not get what we asked for
+ endif
+	pop	hl
+	push	hl
+	ld	a,l
+	ld	(SCROLN),a	; yep, so set the new scrolled size
+	call	cmw73		; go set up the screen
+	pop	hl
+	push	hl
+	ld	a,h
+	or	l		; is the scrolled region now off?
+	call	nz,cmw74	; nope, do a screen update
+cmw71:	pop	hl		; pop saved new scrolling region size
+	ret			;  and go exit
+
+cmw73:	call	SCRINI		; set the scope up, etc.
+	call	SETNON		; go set non-scrolled area
+	ld	a,(SCROLN)
+	or	a		; did we really turn off the scroller?
+	jr	z,SCREOS	; it's now off, position to screen's bottom
+	ret			; it's now on, just exit
+
+cmw74:	call	DOUPDT		; go do a scope update, fix cursor, etc.
+SCREOS::ld	a,(VTSIZE)
+	dec	a		; we want the last line (row) of screen
+	ld	hl,SCROLN
+	add	(hl)		; which is both sizes added together
+	ld	b,a
+	ld	c,0		; we also want the left hand margin
+	ld	hl,-1
+	ld	(PRELIN),hl	; ensure use of direct cursor addressing
+	jp	DIRECT		; move the cursor to there & exit
+
+	ELSE
+
+	ret	
+SCREOS::ld	a,(VTSIZE)
+	dec	a		; we want the last line (row) of screen
+	ld	hl,SCROLN
+	add	(hl)		; which is both sizes added together
+	ld	b,a
+	ld	c,0		; we also want the left hand margin
+	ld	hl,-1
+	ld	(PRELIN),hl	; ensure use of direct cursor addressing
+	jp	DIRECT		; move the cursor to there & exit
+
+	ENDIF
+
+cmw6:	ld	(TOPDOT),de	; setting "top" (+6)
+	ret			;  and go exit
+
+cmw5:	ld	a,c
+	ld	(HLDFLG),a	; set the "hold" flag (+5)
+	ret			;  and go exit
+
+cmw4:	ld	(MRKFLG),de	; set the "mark" position (+4)
+	ret			;  and go exit
+
+cmw3:	ld	a,SPACE
+	ld	(SEEALL),a	; guess at reseting "see all" flag
+	ld	a,d
+	or	e		; good guess?
+	ret	z		; yes, go exit
+	ld	a,NULSYM OR 200q
+	ld	(SEEALL),a	; no, set "see all" flag
+	ret			;  and go exit
+
+; SCRPRM - Handle :W commands (parameter read/set).
+;
+;	       0:W	return scope type
+;	       1:W	return horizontal size
+;	       2:W	return vertical size
+;	       3:W	return "see all" flag
+;	       4:W	return any active "mark"
+;	       5:W	return "holding screen" flag
+;	       6:W	return last top-of-screen position
+;	       7:W	return size of scrolled region
+;	       8:W	start of *reserved* (return 0)...
+;	     256:W	start of user controlled (return whatever)...
+;	  -256+n:W	process inserts until control character, etc.
+;
+;	     x,0:W	set scope type to x (x=0, 2, 4, ... CRTMAX)
+;	     x,1:W	set horizontal size (10<=x<=254 and even)
+;	     x,2:W	set vertical size (10<=x<=127)
+;	     x,3:W	set "see all" flag (x=0 or x<>0)
+;	     x,4:W	set active "mark" (x=0 => none, x<>0 => mark @ x-1)
+;	     x,5:W	set "holding screen" flag (x=0 or x<>0)
+;	     x,6:W	set top-of-screen (x=0 => none, x<>0 => top @ x-1)
+;	     x,7:W	set size of scrolled region (x=0 => none, 2<=x)
+;	     x,8:W	start of *reserved* (nop)...
+;	   x,256:W	start of user controlled (set whatever)...
+;	x,-256+n:W	process inserts until control character, etc.
+
+SCRPRM::ld	a,h
+	or	a		; insert processing?
+	jp	m,SCRINS	; yes, so go do it
+	call	SCRSAV		; save registers, set return, etc.
+	ld	de,cmw12
+	push	de		; return via cmw12
+
+	ex	de,hl
+	ld	hl,CFLG
+	inc	(hl)		; reading or setting (comma present)?
+	ex	de,hl
+	ret	nz		; no comma, we are reading
+
+	ld	de,(M)		; comma, we are setting, get the new value
+	ld	a,d
+	or	e
+	add	a,0FFh
+	sbc	a,a
+	ld	c,a		; 0/-1
+	ld	a,h
+	or	a		; a user controlled parameter (>= +256)?
+	jp	nz,USRSET	; yes, go set user-controlled parameter
+	ld	a,l
+	cp	3		; what are we setting?
+	jp	nc,cmw2		; not "type"(+0), "width"(+1), or "height"(+2)
+
+	call	RESIZE		; resize screen, modify read/write regions...
+	ret	nc
+
+	ld	hl,6+10
+	add	hl,sp
+	ld	a,(hl)
+	dec	a		; was it the width we just changed (+1)?
+	call	z,NWIDTH	; yep, go inform terminal specific code
+	ret
+
+cmw12:	; common exit point
+
+	xor	a
+	ld	(CFLG),a	; clear the comma flag
+	ld	hl,4+10		;  and get the original n of the n:W command
+	add	hl,sp
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+	ld	a,h
+	or	a		; user-controlled parameter? (>= +256)
+	jr	nz,cmw14	; yes
+	ld	a,l
+	or	a		; scope type (+0)
+	jr	z,cmw20
+	dec	a		; horizontal size? (+1)
+	jr	z,cmw21
+	dec	a		; vertical position? (+2)
+	jr	z,cmw22
+	dec	a		; "see all"? (+3)
+	jr	z,cmw23
+	dec	a		; set "mark"? (+4)
+	jr	z,cmw24
+	dec	a		; "hold"? (+5)
+	jr	z,cmw25
+	dec	a		; "top" position? (+6)
+	jr	z,cmw26
+	dec	a		; "scrolled region"? (+7)
+	jr	z,cmw27
+	ld	hl,0		; else is *reserved* (+8 to +255)
+	jr	cmw17
+
+cmw14:	call	USRPRM		; no, get user-controlled parameter (>= +256)
+	jr	cmw17		;  and go exit with it
+
+cmw21:	ld	a,(HTSIZE)	; get horizontal size
+	jr	cmw18		;  and go exit with it
+
+cmw22:	ld	a,(VTSIZE)	; get vertical position
+	jr	cmw18		;  and go exit with it
+
+cmw24:	ld	hl,(MRKFLG)	; get "mark" flag
+	jr	cmw17		;  and go exit with it
+
+cmw25:	ld	a,(HLDFLG)	; get "hold screen" flag
+	jr	cmw16		;  and go exit with it
+
+cmw26:	ld	hl,(TOPDOT)	; get "top" position
+	jr	cmw17		;  and go exit with it
+
+cmw27:	ld	a,(SCROLN)	; get "scrolled region" size
+	jr	cmw18		;  and go exit with it
+
+cmw23:	ld	a,(SEEALL)
+	rla			; "see all" is set if SEEALL bit 7 is set
+	sbc	a,a		; form flag value
+	jr	cmw16		;  and go exit with it
+
+cmw18:	ld	l,a
+	ld	h,0
+	jr	cmw17
+
+cmw20:	ld	a,(CRTYPE)	; get the scope type
+cmw16:	ld	l,a
+	rla
+	sbc	a,a
+	ld	h,a
+cmw17:	ex	de,hl
+	ld	hl,4+10
+	add	hl,sp
+	ld	(hl),e		; set the returned value (in saved HL)
+	inc	hl		;  (note that this returns first to SCRSAV,
+	ld	(hl),d		;   then to SAVREG)
+	ret			; and exit
+
+RESIZE:	ld	a,d
+	or	a		; valid value?
+	ret	nz		; invalid, so no change... (return CY clear)
+
+	ld	bc,(VTSIZE)	; load old vertical and horizontal size
+	ld	a,(CRTYPE)	;  and old scope type
+	push	af		; save old scope type
+	push	bc		; save old screen size
+	ld	d,a
+
+	dec	l		; what are we setting?
+	jp	p,resz1		; setting a size (+1 or +2)
+	ld	a,e		; setting scope type (0)
+	cp	CRTMAX+1
+	jr	nc,resz4	; invalid, so no change...
+	ld	d,a		; get new scope type in reg D
+	jr	resz3		;  and join common code
+
+resz1:	jr	z,resz2		; setting horizontal size (+1)
+	ld	a,e		; setting vertical size (+2)
+	cp	127+1		; allow odd, <= 127
+	jr	nc,resz4
+	cp	8		; under the very minimum?
+	jr	c,resz4		; no change if so...
+	ld	c,a		; get new vertical size in reg C
+	jr	resz3		;  and join common code
+
+resz2:	ld	a,e
+	bit	0,a
+	jr	nz,resz4	; not odd
+	cp	8		; under the very minimum?
+	jr	c,resz4		; no change if so...
+	ld	b,a		; get new horizontal size in reg B
+resz3:	ld	a,d
+	ld	(CRTYPE),a	; set new scope type
+	ld	(VTSIZE),bc	; set new screen size
+
+	ld	hl,(MAPSIZ)	; get old -(screen map size)
+	ld	e,b
+	ld	d,0
+	or	a
+	sbc	hl,de		; then form old -(size of dynamic region - 2)
+	ld	c,l
+	ld	b,h
+
+	ld	a,(SEEALL)
+	push	af		; save "see all" flag
+	ld	de,(MRKFLG)
+	push	de		; save "mark" position
+	ld	a,(HLDFLG)
+	push	af		; save "hold" flag
+	ld	a,(SCROLN)
+	push	af		; save "scrolling region" size
+	call	SETREG		; go modify the read/write regions
+	rl	c		; save CY bit
+	pop	af
+	ld	(SCROLN),a	; restore "scrolling region" size
+	pop	af
+	ld	(HLDFLG),a	; restore "hold" flag
+	pop	hl
+	ld	(MRKFLG),hl	; restore "mark" position
+	pop	af
+	ld	(SEEALL),a	; restore "see all" flag
+	rr	c		; restore CY bit
+	jr	c,resz5		; all OK
+
+	pop	bc
+	ld	(VTSIZE),bc	; failed, restore old screen size
+	pop	af
+	ld	(CRTYPE),a	; restore old scope type
+	or	a		; CY clear means error
+	ret			; go exit
+
+resz4:	pop	af		; pop saved old vertical size
+	pop	bc		;  & scope type
+	or	a		; CY clear means error
+	ret			; go exit
+
+resz5:	pop	af		; pop saved old vertical size
+	pop	bc		;  & scope type
+	scf			; CY set means success
+	ret			; go exit
+
+SUBTTL	Set up the read/write regions
+
+; SETREG - Set up the read/write regions.
+;
+; Input:
+;	BC =  old -(size of dynamic read/write region - 2)
+;
+; Returns:
+;	HL =  new -(size of screen map)
+;
+;	if CY=1 then dynamic region allocated
+;	if CY=0 then dynamic region failed to allocate
+
+SETREG:	ld	de,(VTSIZE)	; get vertical size
+	ld	d,0
+	call	MULHSZ		; and find (size of screen map)
+	push	hl		; save size of screen map for later...
+	ld	a,(HTSIZE)
+	call	ADDHLA		; now have (size of dynamic - 2)
+	add	hl,bc		; form (new-2)+(-(old-2))=(new)-(old)=(delta)
+	ld	a,h
+	or	l
+	jr	z,sr4		; we are staying the same, delta = 0
+	ld	a,h
+	or	a
+	jp	p,sr2		; we are expanding, delta > 0
+	ex	de,hl
+	ld	hl,(CURFRE)
+	or	a
+	sbc	hl,de		; update current free space, delta < 0
+	ld	(CURFRE),hl
+	call	sr7		; set the new pointers, get new start/end
+	ldir			; move text and Q-registers
+	jr	sr4		;  and continue
+
+sr2:	ex	de,hl
+	ld	hl,(QZ)		; get current Q-reg size-in-use
+	add	hl,de		; update to size-to-be
+	call	SIZEQR		; call for sizing on Q-reg area
+	jr	nc,sr6		; failed, sorry... (go exit CY=0 for error)
+	ld	hl,(QMAX)
+	or	a
+	sbc	hl,de		; got it, take it away from Q-reg area
+	ld	(QMAX),hl
+	call	sr7		; set the new pointers, get new start/end
+	add	hl,bc
+	ex	de,hl		; point to end of block to move
+	add	hl,bc
+	ex	de,hl
+	dec	hl
+	dec	de
+	lddr			; move text and Q-registers
+sr4:	ld	hl,WCLEAR	; get start of area to clear
+	ld	bc,SRGSIZ	; get size of area to clear
+	call	CLRMEM		; clear the whole area...
+	ld	a,SPACE
+	ld	(SEEALL),a	; reset the "seeing all" flag
+	pop	hl		; get back +(size of screen map)
+	call	NEGHL		;  then make it -(size of screen map)
+	ld	(MAPSIZ),hl	; set that into its save spot
+	push	hl
+	scf			; exit CY=1 for all OK
+sr6:	pop	hl		; get rid of stack item w/o changing CY flag
+	ret			; exit CY=0 for allocation failure
+
+sr7:	ld	hl,(ZMAX)
+	ld	bc,(QMAX)
+	add	hl,bc		; compute length of block to move
+	ld	c,l		; result in BC
+	ld	b,h
+	ld	hl,(TXSTOR)
+	push	hl		; save old start of text
+	add	hl,de		; update start of text (+ or -)
+	ld	(TXSTOR),hl
+	push	hl		; save new start of text
+	ld	hl,(QRSTOR)
+	add	hl,de		; update start of Q-regs (+ or -)
+	ld	(QRSTOR),hl
+	pop	de		; return the new text area start in DE
+	pop	hl		; return the old text area start in HL
+	ret			; now exit
+
+SUBTTL	Save registers, set return, etc.
+
+; SCRSAV - Save registers, set return, etc.
+;
+;	call SCRSAV
+;
+;	SP -> clean up exit return, saved ET, SAVREG saved registers...
+
+SCRSAV::ex	(sp),hl		; pop return address
+	ld	(OUTCHR),hl	;  and save it here
+	pop	hl
+	call	SAVREG##	; save all registers & init terminal output
+	ld	de,(ETYPE)
+	push	de		; save initial ET flag value
+	push	hl		; save calling argument
+	ld	hl,(MAPSIZ)
+	ld	a,h
+	or	l		; has the screen map been allocated?
+	jr	nz,ssav1	; yep
+	ld	bc,2		; map not allocated, set -(size of dynamic - 2)
+	call	SETREG		;  and go set up the read/write regions
+	jr	nc,emem		; error allocating map, go die
+ssav1:	ld	de,(TXSTOR)
+	add	hl,de		; form pointer to start of screen map
+	ld	(MAPPTR),hl	;  and save it
+	ld	de,(HTSIZE)
+	ld	d,0
+	or	a
+	sbc	hl,de		; back up by one line
+	dec	hl		;  and by the flag word
+	dec	hl
+	ld	(CHCKBP),hl	;   then store that pointer also
+	ld	hl,ETYPE
+	set	T0$BIN,(hl)	; ensure image mode output
+	pop	hl		; now get back the calling argument
+	call	$OUTCHR		; do a co-routine call back
+	pop	hl
+	bit	T0$BIN,l	; do we need to clear image output?
+	ret	nz		; nope, it was set on entry
+	ld	hl,ETYPE
+	res	T0$BIN,(hl)	; yep, so clear it already
+	ret			; finally we can really exit
+
+emem:	jp	$E$MEM		; allocation failed, sorry...
+
+SUBTTL	Handle -256+n:W (insert processing, etc.)
+
+; SCRINS - Handle -256+n:W (insert processing, etc.).
+;
+;	HL = -256+n where:
+;
+;	n = +128 = 200q = <7> => don't stall if no terminal input is available
+;	     +64 = 100q = <6> => exit on any character
+;	     +32 =  40q = <5> => don't update screen
+;	     +16 =  20q = <4> => ** reserved **
+;	      +8 =  10q = <3> => treat M as exception character(s)
+;	      +4 =   4q = <2> => upper case any insert(s)
+;	      +2 =   2q = <1> => treat TAB as an exception character
+;	      +1 =   1q = <0> => no need to initially update the screen
+;
+;	If CFLG = -1 then
+;		M = update interval if <2> of n is 0
+;		  = exception character(s) if <2> of n is 1
+;
+;	HL = Returned exit value, where:
+;
+;	HL  <15>  => one or more insert(s) were done
+;	HL <14-8> =  ** reserved **
+;	HL  <7-0> =  377q => don't stall specified and no input available
+;		  <> 377q => exception character's value
+
+SI$OK	equ	0		; screen image is OK
+SI$EXT	equ	1		; treat TAB as an exception character
+SI$UC	equ	2		; upper case any insert(s)
+SI$EXM	equ	3		; treat value in M as exception character(s)
+;	equ	4		; ** reserved **
+SI$NUP	equ	5		; don't update screen
+SI$EXA	equ	6		; exit on any character
+SI$NST	equ	7		; don't stall if no terminal input is available
+
+S1$OKS	equ	0		; all set for a simple screen update
+S1$INS	equ	7		; one or more insert(s) were done
+
+SCRINS:	xor	a
+	ld	(CFLG),a	; ensure m,n format gets turned off
+	ld	h,a		; clear high byte of calling arg
+	ex	de,hl
+	ld	hl,(ETYPE)
+	push	hl		; save initial ETYPE
+	push	de		; stack the calling argument bits
+
+sci1:	ld	hl,ETYPE
+	set	T0$CKE,(hl)	; indicate no stall, etc.
+	set	T0$NCH,(hl)
+	inc	hl
+	set	T1$CC,(hl)
+sci2:	call	TLISTN		; read from the terminal
+	ld	hl,ETYPE
+	res	T0$CKE,(hl)	; go back to terminal stall mode
+	inc	hl
+	bit	T1$CC,(hl)
+	jr	z,sci3		; whoops! Ctrl/C typed
+	or	a		; did we get anything?
+	jp	p,sci4		; yes
+	pop	de
+	push	de
+	bit	SI$NST,e	; no stall?
+	ld	a,-1
+	jr	nz,sci6		; yes, exit w/ HL <7-0> = 377q
+	bit	SI$NUP,e	; no update?
+	jr	nz,sci2
+	bit	SI$OK,e		; or screen OK?
+	jr	nz,sci2		; one or the other, so read w/ stall
+	ld	hl,-1		; need screen update, set HL to -1
+	call	SCRUPD		;  and go update the screen
+	pop	de
+	set	SI$OK,e		; say screen is all updated
+	push	de
+	ld	hl,ETYPE+1
+	bit	T1$CC,(hl)	; was a Ctrl/C typed?
+	jr	nz,sci2		; no Ctrl/C, so read w/ stall
+sci3:	ld	a,'C'-100q	; set a Ctrl/C as typed
+	pop	de
+	pop	hl
+	res	T1$CC,h		; and ensure that Ctrl/C traps turn off
+	push	hl
+	push	de
+sci4:	pop	de
+	push	de
+	bit	SI$EXA,e	; exit on any character (etc.)?
+	jr	nz,sci6
+	bit	SI$EXM,e
+	jr	nz,sci6
+	bit	SI$UC,e
+	jr	nz,sci6		; yes, exit
+	cp	DEL		; control character or G1 graphic?
+	jr	nc,sci6		; yes (177q to 377q), exit
+	cp	SPACE		; might be...
+	jr	nc,sci5		; normal graphic (040q to 176q), do insert
+	cp	TAB		; control character, is it TAB?
+	jr	nz,sci6		; no, other, exit
+	bit	SI$EXT,e	; allowing TAB?
+	jr	nz,sci6		; no, exit
+sci5:	call	.III.I		; do buffer insert
+	pop	de
+	set	S1$INS,d	; indicate one or more insert(s) done
+	res	SI$OK,e		;  but indicate display not now correct
+	push	de
+	jr	sci1		; go read w/o stall
+
+sci6:	pop	hl
+	ld	l,a		; put exception character value into flag
+	ex	(sp),hl
+	ld	de,(ETYPE)
+	ld	a,l
+	and	0+(1 SHL T0$CKE) OR (1 SHL T0$NCH)	; trim saved ETYPE
+	ld	l,a
+	ld	a,e
+	and	NOT ((1 SHL T0$CKE) OR (1 SHL T0$NCH))	; turn off our bits
+	or	l
+	ld	l,a
+	ld	a,h
+	and	0+(1 SHL T1$CC)
+	ld	h,a
+	ld	a,d
+	and	NOT (1 SHL T1$CC)
+	or	h
+	ld	h,a
+	ld	(ETYPE),hl	; then restore original ETYPE
+	pop	hl		; set HL for returned value
+	ret			;  and exit
+
+$OUTCHR:push	hl
+	ld	hl,(OUTCHR)
+	ex	(sp),hl
+	ret
+
+$OUTBLN:push	hl
+	ld	hl,(OUTBLN)
+	ex	(sp),hl
+	ret
+
+	END

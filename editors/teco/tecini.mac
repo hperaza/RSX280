@@ -1,0 +1,209 @@
+	TITLE	TECINI - Initialization routines
+
+	.Z80
+
+	IDENT	"X0221"
+
+	include	ERRORS.INC
+
+	include	TECO.INC
+
+; ANDREW C. GOLDSTEIN  21-MAR-1980   0:07
+; MARK H. BRAMHALL     26-MAR-1980  23:36
+; H. PERAZA            20-APR-2025  21:31
+
+	extrn	TECO,CLRMEM,INIT,EXIT,PRINT,CRTSET,TTINFO
+	extrn	GCML,SCML,$MEMRY,INPFD,OUTFD
+
+	extrn	CCLCMD,CCLCML,TECOCH
+
+	cseg
+
+; TECINI - Primary entry point
+;
+; This is where TECO itself starts to run when called from the CLI.
+; This leg of code sets up the data areas needed by TECO, initializes
+; pointers and counts as necessary, and then transfers to TECO proper.
+
+TECINI::
+	ld	sp,STACK##	; initialize stack pointer
+
+	ld	hl,TYOBUF
+	ld	(BUFPT),hl	; init type out buffer pointer
+
+	call	INIT		; perform system-dependent initializatiosn
+	jp	c,e150
+
+	ld	(MTOP),hl
+
+	ld	de,($MEMRY)
+	or	a
+	sbc	hl,de
+	ld	c,l		; BC = size of dynamic memory in bytes
+	ld	b,h
+	jp	c,e160		; underflow or zero is fatal
+	jp	z,e160
+
+	ld	de,MBFSIZ
+	or	a
+	sbc	hl,de		; enough free space?
+	jp	c,e160		; no, error
+
+	ld	hl,ZCLEAR
+	ld	bc,ZSIZE
+	call	CLRMEM		; clear all static variables and buffers
+
+	ld	hl,TYOBUF
+	ld	(BUFPT),hl	; reset type out buffer pointer
+
+	ld	(TECOSP),sp	; init base level stack pointer
+
+	ld	a,-1
+	ld	(SCHBUF+SCHSIZ-1),a	; -1 terminates search buffer
+	ld	(FILBUF+FILSIZ-1),a	; -1 terminates file name buffer
+	ld	(TAGBUF+TAGSIZ-1),a	; -1 terminates tag buffer
+
+	ld	hl,INPFD
+	ld	(INPNTR),hl	; set up file descriptor pointers
+	ld	hl,OUTFD
+	ld	(OUPNTR),hl
+
+	ld	hl,TECOCH
+	ld	(TECOJP),hl	; set up address of dispatch table
+
+ET$INI	defl	(1 SHL T0$XIT)
+ET$INI	defl	ET$INI OR (1 SHL (T1$IAS+8))
+ET$INI	defl	ET$INI OR (1 SHL (T1$RFS+8))
+
+	ld	hl,ET$INI
+	ld	(ETYPE),hl	; set up initial ET flags
+	ld	hl,0+(1 SHL D0$CTL)
+	ld	(EDIT),hl	; set ED flag to no "^" as ctrl
+	ld	hl,-1
+	ld	(EUFLAG),hl
+ if 0
+	ld	a,'_'
+	ld	(SYMSPC),a	; allow "_" also as symbol character
+ endif
+	ld	a,10
+	ld	(NMRBAS),a	; initial radix = decimal
+
+; Find out if the terminal is enabled for lower case
+
+	ld	a,-1
+	ld	(OUTDNE),a	; say all sorts of output was done
+
+	call	TTINFO		; get terminal info
+	ld	hl,0		; guess at no "watch" (R/W size=0)
+	ld	a,(TTLNSZ)
+	ld	c,a
+	ld	a,(TTLNSZ+1)
+	call	nc,CRTSET	; go set scope type if a CRT, etc.
+				;  returns in HL the R/W size
+	ld	de,RWSTART
+	add	hl,de
+	ld	de,RWSIZE
+	add	hl,de		; go beyond TECO's private data
+	ld	($MEMRY),hl
+
+; Split the remaining free space 50-50 between buffer and Q-registers.
+
+	ex	de,hl
+	ld	hl,(MTOP)
+	or	a
+	sbc	hl,de		; recompute free space remaining
+	jp	c,e160		; no space...
+	jp	z,e160
+	ld	bc,MBFSIZ
+	call	CPHLBC##	; below minimum?
+	jr	c,e160		; fatal if so
+	ld	(CORSIZ),hl	; save initial amount of memory
+	srl	h
+	rr	l		; compute half
+	ld	(TXSTOR),de	; set base of text buffer
+	ld	(ZMAX),hl	; store size in state area
+	ld	(QMAX),hl	; set Q-register area size
+	add	hl,de		; allocate text buffer
+	ld	(QRSTOR),hl	; set address of Q-registers
+
+; Pick up the CLI command line, if any. The command line is stashed in
+; the filename buffer, and the CCL processing macro is moved to the text
+; buffer. The initial command string will move them from there to QZ and
+; QY, respectively.
+
+	ld	hl,FILBUF	; get address of filename buffer
+	ld	c,FILSIZ	; get size of filename buffer
+	call	GCML		; get the command line into filename buffer
+	jr	c,e170		; error if won't fit
+
+	ld	hl,CCLCMD	; get address of stored CCL processing macro
+	ld	bc,CCLCML	;  and byte count
+	ld	de,(TXSTOR)	; get address of text buffer
+	push	hl
+	ld	hl,(ZMAX)
+	call	CPHLBC##	; see if the macro will fit (CY if BC > HL)
+	pop	hl
+	jr	c,e180		; branch if not
+	ld	(ZZ),bc		; set text buffer size
+	ldir			; copy macro into text buffer
+
+	ld	a,-1
+	ld	(CCLFLG),a	; mark command line processing pending
+	ld	(INDIR),a	; fake an indirect file
+	ld	hl,INITC
+	ld	bc,INITL
+	call	SCML		; set up initial command string
+
+	jp	TECO		; all set up.
+
+; System initialization error
+
+e150:	ld	hl,INIERR
+	ld	bc,INIELN
+	jr	fatal
+
+; No buffer space to allocate minimum text space
+
+e160:	ld	hl,NOBF
+	ld	bc,NOBFLN
+	jr	fatal
+
+; Command line doesn't fit in filename buffer.
+
+e170:	ld	hl,CMDLN
+	ld	bc,CMDLNL
+	jr	fatal
+
+; CCL macro doesn't fit in text buffer.
+
+e180:	ld	hl,CCLMP
+	ld	bc,CCLMPL
+fatal:	call	PRINT		; report error
+	ld	hl,EX.SEV
+	jp	EXIT		; and exit from TECO
+
+	dseg
+
+; Message for system initialization error
+
+INIERR:	db	CR,LF,"System initialization error",CR,LF
+INIELN	equ	$-INIERR
+
+; Message for not enough buffer space to initialize
+
+NOBF:	db	CR,LF,"Not enough buffer space",CR,LF
+NOBFLN	equ	$-NOBF
+
+; CCL command line won't fit in the filename buffer.
+
+CMDLN:	db	CR,LF,"Command line won't fit",CR,LF
+CMDLNL	equ	$-CMDLN
+
+; Command processing macro won't fit in the text buffer.
+
+CCLMP:	db	CR,LF,"Command processing macro won't fit",CR,LF
+CCLMPL	equ	$-CCLMP
+
+MTOP:	ds	2
+
+	END	TECINI

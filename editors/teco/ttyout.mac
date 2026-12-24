@@ -1,0 +1,331 @@
+	TITLE	TTYOUT - TTY service routines
+
+	IDENT	"X0220"
+
+; ANDREW C. GOLDSTEIN  20-MAR-1980  23:41
+; MARK H. BRAMHALL     19-APR-1979  12:20
+; H. PERAZA            21-APR-2025  11:12
+
+	include	TECO.INC	
+
+	dseg
+
+TYPDSP:	dw	TOESC	; funny Alt Mode
+	dw	TODEL	; Delete
+	dw	TOAM	; Alt Mode
+	dw	TOCR	; CR
+	dw	TOFF	; FF
+	dw	TOVT	; VT
+	dw	TOLF	; LF
+	dw	TOTAB	; TAB
+	dw	TOBS	; BS
+	dw	TOBELL	; BEL
+	dw	TONULL	; null
+
+SUBTTL	Output string to console
+
+; PRINT - Output string to console
+;
+;   This routine types out the designated string on the console TTY.
+;   All characters are handled as in the type routine (below).
+;
+; PRINTF - Output string to console with case flagging
+;
+;   This routine types out the designated string on the console
+;   with case flagging as directed by the eu flag.
+;
+; PRINTB - Output string to console ringing bells
+;
+;   This routine types out the designated string on the console being
+;   sure to only ring the bell for bells.
+;
+; Inputs:
+;   HL = pointer to character string
+;   BC = length of character string
+;
+; Returns:
+;   None.
+;
+; All registers are preserved.
+
+	cseg
+
+PRINTF::
+	SAVE
+	ld	ix,TYPECF	; set up to call TYPECF
+	jr	p10
+
+PRINTB::
+	SAVE
+	ld	ix,TYPECB	; set up to call TYPECB
+	jr	p10
+
+PRINT::
+	SAVE
+PRINTC::			; internal entry (HL, DE, BC, IX gone)
+	ld	ix,TYPEC	; set up to call TYPEC
+p10:	ld	a,b
+	or	c		; more to do?
+	ret	z		; no
+	dec	bc
+	push	hl
+	push	bc
+	ld	a,b
+	or	c
+	ld	c,a		; flush buffer on last char
+	ld	a,(hl)		; pick up next character
+	call	jpix		; and output it
+	pop	bc
+	pop	hl
+	inc	hl
+	ld	a,(CTCFLG)
+	or	a		; ^C AST occured?
+	jr	z,p10		; no, continue
+	ld	hl,TYOBUF
+	ld	(BUFPT),hl	; yes, flush the buffer
+	ret
+
+jpix:	jp	(ix)
+
+SUBTTL	Output character to console
+
+; TYPE - Output character to console
+;
+;   This routine outputs one character to the console TTY. All special
+;   characters are carefully interpreted. TABs and Form Feeds are spaced
+;   appropriately, Escapes (Alt Modes) are converted to "$", and all other
+;   control characters are output as "^<char>". Characters are buffered
+;   and fed to the handler many at a time to cut down on system overhead.
+;
+; TYPEB - Output character to console ringing bells
+;
+;   This entry is identical to TYPE, except that a bell only rings the bell.
+;
+; TYPEF - Output character to console with case flagging
+;
+;   This entry is identical to TYPE, except that the character is subject
+;   to case flagging as controlled by the EU flag, provided image mode type
+;   out is turned off.
+;
+; Inputs:
+;   A = character to be typed.
+;
+; Returns:
+;   None.
+;
+; All registers are preserved.
+
+TYPE::
+	SAVE
+	ld	c,0		; set single-character mode
+TYPEC::				; entry for internal use (BC, DE, HL gone)
+	ld	hl,ETYPE
+	bit	T0$BIN,(hl)
+	push	af		; save calling ET flag state
+	res	T0$BIN,(hl)	; then ensure normal mode output
+	call	TYPEC1		; go do the output
+	pop	af		; was image output set?
+	ret	z		; nope
+	ld	hl,ETYPE
+	set	T0$BIN,(hl)	; yes, so (re-)set it
+	ret			; return
+
+TYPEF::
+	SAVE
+	ld	c,0		; set single-character mode
+TYPECF:				; internal entry
+	ld	hl,ETYPE
+	bit	T0$BIN,(hl)	; check for image mode output
+	jr	nz,TOCOMM	; skip all filtering if on
+	ld	b,a
+	ld	hl,(EUFLAG)	; check case flagging mode
+	ld	a,h
+	or	a
+	ld	a,b
+	jp	m,TYPEC1	; negative means no flagging
+	ld	a,h
+	or	l
+	ld	a,b
+	jr	z,t1		; zero means flag lower case
+				; positive means flag upper case
+	cp	'A'-1		; see if upper case
+	jr	c,TYPEC1	; branch if no
+	cp	'a'-1		; check upper bound
+	jr	nc,TYPEC1	; branch if no
+	jr	t2		; flag it
+
+t1:	cp	'a'-1		; check for lower case
+	jr	c,TYPEC1	; branch if no
+t2:	call	TYPEPF		; type prefix character
+	db	"'"		;  of "'"
+	jr	NORMAL		; then output the flagged character
+
+TYPEB::
+	SAVE
+	ld	c,0		; set single-character mode
+TYPECB::			; internal entry (BC, DE, HL gone)
+	ld	hl,ETYPE
+	bit	T0$BIN,(hl)	; check for image mode output
+	jr	nz,TOCOMM	; skip all filtering if on
+	cp	BEL		; a BELL?
+	jr	z,TOCOMM	; yes, just ring the bell
+
+; Actual typeout checking routine
+
+TYPEC1:	ld	hl,TYPTAB	; get char table address
+	ld	de,TYPDSP	;  and dispatch table address
+tc1:	cp	(hl)		; test char against table entry
+	jr	z,tc2		; found, dispatch
+	inc	hl
+	inc	de
+	inc	de
+	jr	c,tc1		; too low, keep checking
+	cp	' '		; not in table, see if this is a random ctrl char
+	jr	c,TOCTRL	; if so make it visible
+
+; For all normal printing characters, bump the TAB counter
+
+NORMAL:	ld	hl,TABCNT
+	inc	(hl)
+
+; Invisible characters are handled through here
+
+TOFF:				; form feed
+TOVT:				; vertical tab
+TODEL:				; delete
+TOLF:				; line feed
+TONULL:				; null
+TOCOMM:	call	TYPEBF		; stuff char into buffer
+TOEXT:	inc	c
+	dec	c		; see if this is a type or print call
+	ret	nz		; still within a print call
+	jp	TYPEBC		; type or echo - output the character now and exit
+
+tc2:	ex	de,hl
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	ex	de,hl
+	jp	(hl)
+
+; To here to handle backspace
+
+TOBS:	ld	hl,TABCNT
+	dec	(hl)		; bump down the TAB count
+	jp	m,TOCR
+	jr	nz,TOCOMM	; stop at zero
+
+; To here to handle carriage return
+
+TOCR:	ld	hl,TABCNT
+	ld	(hl),0		; zero the TAB counter
+	jr	TOCOMM		; and output a real CR
+
+; To here to handle alt mode
+
+TOAM:	ld	a,'$'		; convert to dollar sign
+	jr	NORMAL		; and output
+
+; To here to handle escape as escape
+
+TOESC:	ld	a,ESC		; convert to real escape
+	jr	TOCOMM		; and output a real escape
+
+; To here to handle horizontal TAB
+
+TOTAB:	ld	b,a
+	ld	hl,TABCNT
+	ld	a,(hl)		; TTY handler is doing TABs - just
+	add	a,8		; track the position
+	and	NOT 7
+	ld	(hl),a
+	ld	a,b
+	jr	TOCOMM
+
+; To here to handle BELL
+
+TOBELL:	call	TYPEBF		; output real bell
+				; then output ^G
+
+; To here to handle random control characters
+
+TOCTRL:	call	TYPEPF		; type prefix character
+	db	'^'		;  of "^"
+	jr	NORMAL		; then output the prefixed character
+
+; This routine stuffs a character into the type out buffer and
+; outputs the buffer when it is full.
+
+TYPEBF::
+	push	bc
+	push	de
+	ld	hl,ETYPE
+	bit	T0$BIN,(hl)	; binary mode output?
+	jr	nz,tb1		; yes, skip wrap checking
+	ex	de,hl
+	ld	b,a
+	ld	hl,TABCNT
+	ld	a,(TTLNSZ)
+	dec	a
+	cp	(hl)		; check the character count on this line
+	ld	a,b
+	jr	nc,tb1		; OK if less than (TODO: check!)
+	dec	(hl)		; else correct to stay at end of line
+	ex	de,hl
+	inc	hl
+	bit	T1$TRU,(hl)	; see if truncate mode is on
+	jr	nz,tb2		; if yes, flush the character
+	ex	de,hl
+	ld	(hl),1		; otherwise, wrap the line
+tb1:	ld	hl,(BUFPT)
+	ld	(hl),a		; stash away the char
+	inc	hl		; bump the pointer
+	ld	(BUFPT),hl
+	ex	de,hl
+	ld	hl,TYOBUF
+	ld	bc,TYOBL
+	add	hl,bc
+	ld	b,a
+	call	CPDEHL##	; see if the buffer is full
+	call	nc,TYPEBC	; if so, output it
+	ld	a,b
+tb2:	pop	de
+	pop	bc
+	ret
+
+; Routine to output contents of typeout buffer to the TTY. Characters are
+; buffered when feasible to cut down on QIO overhead.
+
+TYPENC::
+	SAVE
+	push	af
+	jr	tbc1		; join common code
+
+TYPEBC::
+	SAVE
+	push	af
+	ld	a,1		; set up for image mode write
+	ld	hl,ETYPE
+	bit	T0$BIN,(hl)	; check for image mode
+	jr	nz,tbc2		; it is image mode
+tbc1:	xor	a		; set up for normal write
+tbc2:	call	TTOUT##		; output the typeout buffer
+	pop	af
+	ret
+
+; Print a prefix, convert original character (C<>0 for TYPEC1 call!)
+
+TYPEPF:	ex	(sp),hl
+	push	af		; save original character
+	ld	a,(hl)		; get flag character
+	inc	hl
+	push	hl
+	call	TYPEC1		; output it
+	pop	hl
+	pop	af		; get character back
+	and	5Fh		; convert character to upper case
+	or	40h		; and to a normal graphic
+	ex	(sp),hl		; push back adjusted return address
+	ret			; and return
+
+	END

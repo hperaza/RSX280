@@ -1,0 +1,268 @@
+	TITLE	TECDAT - System-independent TECO Data Areas (must be linked last!)
+
+	.Z80
+	IDENT	"250420"
+
+NO$EXT	equ	1
+	include	TECO.INC
+
+	dseg
+
+	SUBTTL	Pure Data Area
+
+; Initial command string. It gets the CCL processing macro from the text
+; buffer and stashes it in QY, and gets the CCL command line from the filename
+; buffer and stores it in QZ. then it starts up the user's setup file, if
+; it exists.
+
+	public	INITC,INITL
+
+INITC:	db	"HXYHKG*HXZHK:EITECO",ESC,ESC
+INITL	equ	$-INITC
+
+	.EVEN
+
+TE.INI::dw	0	; global patch location for controlling TECO's startup
+
+; CCL processing command line. This is executed after the startup file is
+; completed. It executes the CCL processing macro in QY to interpret the
+; command line in QZ.
+
+	public	CCLPRC,CCLPRL
+
+CCLPRC:	db	"MY",ESC,ESC
+CCLPRL	equ	$-CCLPRC
+
+	.EVEN
+
+; Character dispatch table, ordered highest to lowest (ending with 0)
+
+TYPTAB::db	ESC OR 80h
+	db	DEL
+GETABL::db	ESC
+	db	CR
+	db	FF
+	db	VT
+	db	LF
+	db	TAB
+	db	BS
+	db	BEL
+	db	0
+
+	.EVEN
+
+	SUBTTL	Impure Data Area
+
+	public	STACK
+
+	ds	128		; stack space
+STACK	equ	$
+
+; The linker stores here the start address of free space.
+
+$MEMRY::ds	2
+
+; Assorted internal variables and flags
+
+OPSYS::	ds	2		; op-sys code from GTSK$	(-1EJ)
+	dw	0		; job number - always a zero	( 0EJ)
+MYTER::	ds	2		; terminal unit from GLUN$	( 1EJ)
+MYUIC::	ds	2		; task UIC from GTSK$		( 2EJ)
+
+	public	SIZERB
+
+SIZERB	equ	1024
+
+	public	ZCLEAR,ZSIZE
+
+ZCLEAR	equ	$		; start of area to clear on init
+
+TABCNT::ds	1		; TAB counter for type out
+BUFPT::	ds	2		; pointer into type out buffer
+CCLFLG::ds	1		; processing CCL command line flag
+TTLNSZ::ds	1		; line size of terminal asssociated with TTYLUN
+	ds	1		; terminal type associated with TTYLUN
+CORSIZ::ds	2		; current memory size
+INFLG::	ds	1		; primary/secondary input file flag
+OUTFLG::ds	1		; primary/secondary output file flag
+ENFLAG::ds	1		; EN context valid flag
+CTZCNT::ds	1		; count of consecutive ^Z typed in
+CTOFLG::ds	1		; cancel ^O flag
+CTCFLG::ds	1		; ^C flag
+CTCXIT::ds	1		; ^C exit flag
+CHRFLG::ds	1		; input character handling flag
+
+	.EVEN
+
+	public	STRING,STRNGL
+
+STRING:	ds	68		; string buffer for error messages
+STRNGL	equ	$-STRING
+
+	org	STRING
+				; overlap other junk
+TIMBUF::ds	16		; buffer for get time parameters
+
+	org	STRING+STRNGL
+
+	public	TYOBUF,TYOBL
+
+TYOBUF:	ds	80		; type out buffer
+TYOBL	equ	$-TYOBUF
+
+	.EVEN
+
+ENVER::	ds	2		; space to save original version number
+
+	.EVEN
+
+; Various TECO buffers
+
+TECOPD::ds	PDLSIZ		; push-down list
+SCHBUF::ds	SCHSIZ		; search buffer
+FILBUF::ds	FILSIZ		; file name buffer
+TAGBUF::ds	TAGSIZ		; tag buffer
+
+ZSIZE	equ	$-ZCLEAR	; size of area to clear on init
+
+	.EVEN
+
+	public	RWSTART,RWSIZE,CLRSIZ
+
+RWSTART	equ	$		; start of R/W area
+
+SCANP::	ds	2		; command line execution pointer
+MPDL::	ds	2		; macro flag (saved PDL)
+QCMND::	ds	1		; command line or macro Q-reg number
+LCLSIZ::ds	2		; local level Q-reg save/restore size
+ITRST::	ds	2		; iteration start
+ITRCNT::ds	2		; iteration count
+NOPR::	ds	2		; arithmetic operator
+NACC::	ds	2		; expression accumulator
+NFLG::	ds	1		; number flag
+N::	ds	2		; number
+M::	ds	2		;  arguments
+OFLG::	ds	1		; operator flag
+CFLG::	ds	1		; comma flag
+CLNF::	ds	1		; colon flag
+QFLG::	ds	1		; quoted string flag
+OSCANP::ds	2		; backup for SCANP
+QUOTE::	ds	1		; quote character (normally Escape)
+QNMBR::	ds	1		; current Q-reg number
+QLENGT::ds	2		; command line length
+CNDN::	ds	2		; counter for " nesting
+NP::	ds	2		; value of current number
+PST::	ds	2		; character position at search start
+TEMP::	ds	2		; general temporary read/write word
+TEMP2::	ds	2		; another general temporary read/write word
+TFLG::	ds	1		; trace flag and stop indicator
+PCNT::	ds	2		; paren push counter
+REPFLG::ds	1		; replace flag
+
+CLRSIZ	equ	$-RWSTART	; size of each command clear area
+
+P::	ds	2		; current text pointer (.)
+QBASE::	ds	2		; command line Q-reg base offset
+NMRBAS::ds	1		; radix (0 =decimal, >0 =octal, <0 =hexidecimal)
+ERRPOS::ds	2		; error position
+PDL::	ds	2		; push-down list pointer
+LSCHSZ::ds	2		; -(length) of last skipped quoted string
+EVFLAG::ds	2		; Edit Verify flag
+EUFLAG::ds	2		; case flagging flag
+ETYPE::	ds	2		; Edit Typeout flag
+ESFLAG::ds	2		; Edit Search flag
+EHELP::	ds	2		; Edit Help level
+EDIT::	ds	2		; Edit Level flag
+SFLG::	ds	2		; search mode flag
+IFLG::	ds	1		; input from Q-reg flag
+FFFLAG::ds	1		; form feed flag
+EOFLAG::ds	1		; end-of-file flag
+NWATCH::ds	2		; number of lines to display on scope
+CRTYPE::ds	1		; scope type
+OUTDNE::ds	1		; memory message output(+1) and/or terminal output(+2)
+SYMSPC::ds	1		; extra symbol special character
+INDIR::	ds	1		; non-zero if processing indirect command file
+INPNTR::ds	2		; LS bit @INPNTR is set if input file active
+OUPNTR::ds	2		; LS bit @OUPNTR is set if output file active
+
+TXSTOR::ds	2		; text buffer bias
+ZMAX::	ds	2		; text buffer size
+ZZ::	ds	2		; text buffer size in use
+
+QRSTOR::ds	2		; Q-reg buffer bias
+QMAX::	ds	2		; Q-reg buffer size
+QZ::	ds	2		; Q-reg buffer size in use
+
+CURFRE::ds	2		; current free space in bytes
+
+QARRAY::ds	(CMDQRG-1)*4	; Q-register array		! do not !
+QPNTR::	ds	2		; command Q-register offset	! change !
+QLCMD::	ds	2		; size of last command		! order  !
+
+TECOSP::ds	2		; SP stack reset value
+TECOJP::ds	2		; command jump dispatch table value
+
+RWSIZE	equ	$-RWSTART	; size of total read/write area in bytes
+
+; Screen data area, can be used as additional text buffer space if the
+; "watch" option is not available
+
+	public	SRWSTRT,SRWSIZ,WCLEAR,WSETSZ,SRGSIZ
+
+SRWSTRT	equ	$
+
+OUTCHR::ds	2		; address of "output a character" routine
+OUTBLN::ds	2		; address of "process end of line" routine
+
+WCLEAR	equ	$		; start of area to clear
+
+BUINDX::ds	2		; pointer to line start in map/checking buffer
+CURPOS::ds	2		; text buffer pointer of cursor
+CURABS::ds	2		; map position of character under cursor
+CURLIN::ds	1		; line number of cursor
+CURCOL::ds	1		; column number of cursor
+GRPON::	ds	1		; graphics turned on flag
+MRKLOW::ds	2		; start of mark'd region in text buffer
+MRKHGH::ds	2		; end of mark'd region in text buffer
+MRKON::	ds	1		; mark'd region turned on flag
+RTMOST::ds	2		; rightmost column seen
+OVRPOS::ds	2		; column position +1 of OVRSYM
+
+WSETSZ	equ	$-WCLEAR	; end of SETFT/SETRT area to clear
+
+BUSTRT::ds	1		; current line number                   !    do not    !
+NUMCHR::ds	2		; number of characters in checking line ! change order !
+LINPTR::ds	2		; character position (P) of line start
+SVSTRT::ds	1		; saved line number (BUSTRT)
+INITFL::ds	1		; -1=known; -2=unknown, but fixed; 0=unknown
+TOPDOT::ds	2		; last top-of-screen position [set/read via 6:W]
+HLDFLG::ds	1		; "hold screen" flag [set/read via 5:W]
+PRELIN::ds	1		; last set line to screen (<0 => unknown)
+PRECOL::ds	1		; last set column to screen
+MRKFLG::ds	2		; active "mark" if any [set/read via 4:W]
+SCROLN::ds	1		; size of scrolled region if any [set/read via 7:W]
+
+SRGSIZ	equ	$-WCLEAR	; end of SETREG area to clear
+
+SEEALL::ds	1		; "see all characters" flag [set/read via 3:W]
+VTSIZE::ds	1		; vertical size [set/read via 2:W]   !    do not    !
+HTSIZE::ds	1		; horizontal size [set/read via 1:W] ! change order !
+MAPSIZ::ds	2		; -(size of the screen map) in bytes (0 => unallocated)
+MAPPTR::ds	2		; pointer to the screen map
+
+CHCKBP::ds	2		; pointer to: flag word, 1 line's worth for checking
+
+; The layout of the dynamic storage region
+
+; RWSTRT	ds	RWSIZE		; TECO's read/write region
+; SRWSTRT	ds	SRWSIZ-2	; SCREEN's read/write region
+; CHCKBP	ds	2		; flag word
+;		ds	HTSIZE		; checking buffer
+; MAPPTR	ds	VTSIZE*HTSIZE	; screen map
+; TXSTOR	ds	ZMAX		; text buffer
+; QRSTOR	ds	QMAX		; Q-registers
+;		ds	CURFRE		; free space
+
+SRWSIZ	equ	$-SRWSTRT	; size of the screen R/W region in bytes
+
+	END

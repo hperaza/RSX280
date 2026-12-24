@@ -1,0 +1,42 @@
+	TITLE	NOSCREEN - Dummy Scope "WATCH" routines
+
+	.Z80
+
+	include	TECO.INC
+
+	dseg
+
+	public	CRTERC,CRTCUP,CRTERL
+
+CRTERC:	dw	0
+CRTCUP:	dw	0
+CRTERL:	dw	0
+
+	cseg
+
+CRTSET::ld	hl,ETYPE+1
+	res	T1$IAS,(hl)	; clear "watch" support bit
+	ld	hl,0		; say not "watch" read/write region desired
+	ret			; no scope support, just exit
+
+WATCH::
+SCREEN::ret
+
+TECOLS::jp	LISTEN		; off to the LISTEN routine...
+
+; Initially do only a simple :^T call
+
+TECOLT::call	TLISTN		; read a ^T style character
+	ld	c,0		; set code 0 for normal character
+	bit	6,a		; a control character?
+	ret	nz
+	bit	5,a
+	ret	nz		; no, exit with code 0
+	inc	c		; set code 1 for control character
+	cp	CR		; is it CR?
+	ret	nz		; no, go exit with code 1
+	call	TLISTN		; yes, read the LF after the CR
+	ld	a,CR		; restore code as CR
+	ret			; exit
+
+	end

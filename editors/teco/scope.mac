@@ -1,0 +1,1077 @@
+	TITLE	CRTRUB - Scope type determination, tables, sequences
+SUBTTL	Scope type determination, tables, sequences
+
+	IDENT	/V39.00/
+
+	include	TECO.INC
+
+	extrn	LISTEN,TLISTN,CRLF,CPHLBC,ADDHLA,SCREOS,SCRHOM
+	extrn	TYPE,TYPEBC,TYPEBF,TYPEC,TYPENC,DOTYPE,PRTLIN
+	extrn	TABCNT
+
+	IFNDEF	WATCH
+WATCH	defl	TRUE		; default to including "watch" support
+	ENDIF
+
+	IFNDEF	SCROLL
+SCROLL	defl	TRUE		; default to including scroll support
+	ENDIF
+
+	IFNDEF	IMMEDC
+IMMEDC	defl	TRUE		; default to including immediate mode
+	ENDIF
+
+	IF	WATCH
+	IF	SCROLL
+SUBTTL		Assembled to include "WATCH" support with scrolling
+	ELSE
+SUBTTL		Assembled to include "WATCH" support w/o scrolling
+	ENDIF
+	ELSE
+SUBTTL		Assembled to not include "WATCH" support
+SCROLL	defl	FALSE		; turn off scrolling if no "watch"
+	ENDIF
+
+	IF	IMMEDC
+SUBTTL		Assembled to include Immediate Mode commands
+	ELSE
+SUBTTL		Assembled to not include Immediate Mode commands
+	ENDIF
+
+SUBTTL	Fixed format preamble
+
+	dseg
+
+CRTERC::dw	ERCTBL		; erase character sequence pointers pointer
+CRTCUP::dw	CUPTBL		; cursor up sequence pointers pointer
+CRTERL::dw	ERLTBL		; <CR><erase line> sequence pointers pointer
+
+SUBTTL	Set scope type
+
+; CRTSET - Determine scope type.
+;
+; Input:	A = scope type code
+;		C = horizontal size (for 132-column mode)
+;		CRTYPE = 0 (i.e., pre-set for default scope support)
+;
+; Returns:	HL = size of "watch" static read/write region (0 => none)
+;		CRTYPE =  0 for scope support type #1 (VT52)
+;			  2 for scope support type #2 (VT100 in VT52 mode)
+;			  4 for scope support type #3 (VT100 in ANSI mode)
+;			  6 for scope support type #4 (VT05)
+;			  8 for scope support type #5 (VT102)
+;			 10 for scope support type #6 (VK100)
+;		VTSIZE = vertical size if "watch" support (10..127)
+;		HTSIZE = horizontal size if "watch" support (10..254&even)
+;		SCROLN = 0 (no scrolling initially)
+;		T0$CRT set in ETYPE if scope supported for rubout & Ctrl/U
+;		T1$IAS set in ETYPE if scope supported for "watch"
+
+CRTTBL	MACRO	LIST		; macro to build CRTYPE pointer tables
+$$$$$$	defl	$
+	IRP	ENTRY,<LIST>
+	dw	ENTRY
+	ENDM
+	IF	$-$$$$$$ NE CRTMAX+2
+	.ERROR INCORRECT NUMBER OF TABLE ENTRIES
+	ENDIF
+	ENDM
+
+	cseg
+
+CRTSET::cp	CRTMAX+1
+	ccf
+	ret	c
+
+	ld	(CRTYPE),a	; set the scope type
+	ld	e,a
+	ld	d,0
+	ld	hl,ETYPE
+	set	T0$CRT,(hl)	; and enable scope rubout support
+
+	IF	WATCH
+
+	ld	hl,vstbl
+	add	hl,de
+	ld	a,(hl)
+	ld	(VTSIZE),a	; save vertical size for "watch"
+	ld	hl,hstbl
+	add	hl,de
+	ld	a,(hl)
+	ld	(HTSIZE),a	; save horizontal size for "watch"
+	or	a
+	jr	nz,cs8		; the horizontal size is explicit
+	ld	a,c
+	cp	132		; is current size from 132 column mode?
+	jr	z,cs7		; yes, go set 132 as the correct size
+	ld	a,80		; no, jam all others to be simply 80 columns
+cs7:	ld	(HTSIZE),a	; set the correct horizontal size
+cs8:				; continue
+
+	IF	SCROLL
+
+	ld	hl,0
+	ld	(SCROLN),hl	; set not scrolling initially
+
+	ENDIF
+
+	ld	hl,ETYPE+1
+	set	T1$IAS,(hl)	; enable "watch" support
+	ld	hl,SRWSIZ	; and set size of static read/write region
+
+	ELSE	; WATCH
+
+	ld	hl,0		; no static read/write region since no "watch"
+
+	ENDIF	; WATCH
+
+	ret			; exit
+
+	IF	WATCH
+
+vstbl:	db	24,24,24,20,24,24 	; table of vertical sizes
+hstbl:	db	80,80, 0,72, 0,80 	; table of horizontal sizes
+
+	ENDIF
+
+SUBTTL	Necessary sequences for Rubout and Control/U
+
+ERCTBL:	CRTTBL	<c1,c1,c1,c1,c1,c1> ; erase character sequence pointers
+
+c1:	db	3		; all types =>
+	db	BS,SPACE,BS	;	<BS><SPACE><BS>
+
+CUPTBL:	CRTTBL	<u1,u1,u4,u7,u4,u4> ; cursor up sequence pointers
+
+u1:	db	2		; VT52 & VT100(VT52) =>
+	db	ESC,'A'		;	<ESC><A>
+
+u4:	db	7		; VT100(ANSI), VT102, & VK100 =>
+	db	ESC,'\'		;	ensure end of DCS string (if any)
+	db	ESC,'<'		;	ensure ANSI mode
+	db	ESC,'[A'	;	<ESC><[><A>
+
+u7:	db	5		; VT05 =>
+	db	232q		;	<CUP>
+	db	0,0,0,0		;	<NUL><NUL><NUL><NUL>
+
+ERLTBL:	CRTTBL	<k1,k1,k4,k7,k4,k4> ; <CR><erase line> sequence pointers
+
+k1:	db	4		; VT52 & VT100(VT52) =>
+	db	CR		;	ensure left margin
+	db	ESC,'K'		;	<ESC><K>
+	db	CR		;	ensure left margin
+
+k4:	db	9		; VT100(ANSI), VT102, & VK100 =>
+	db	CR		;	ensure left margin
+	db	ESC,'\'		;	ensure end of DCS string (if any)
+	db	ESC,'<'		;	ensure ANSI mode
+	db	ESC,'[K'	;	<ESC><[><K>
+	db	CR		;	ensure left margin
+
+k7:	db	3		; VT05 =>
+	db	CR		;	ensure left margin
+	db	236q		;	<EOL>
+	db	CR		;	ensure left margin
+
+	IF	WATCH
+
+SUBTTL	Necessary tables and sequences for "WATCH" support
+
+; POSTBL - Table of number of characters needed to position cursor.
+;
+;	This table is used for a cursor movement optimization:
+;	if the number of places to move the cursor right (on the
+;	same line) is less than this table's entry, then the
+;	preceeding text characters are output instead. This ensures
+;	that we are always sending the minimal number of characters
+;	to the screen.
+
+POSTBL::dw	1+1+1+1		; <ESC><Y><line #><column #>
+	dw	1+1+1+1		; <ESC><Y><line #><column #>
+	dw	1+1+1+1		; <ESC><[><# moves><C>
+	dw	1+1+4+1		; <CTRL/N><line #><4 fill's><column #>
+	dw	1+1+1+1		; <ESC><[><# moves><C>
+	dw	1+1+1+1		; <ESC><[><# moves><C>
+
+; FIXSEQ - Clean up modes.
+;	NULL => no fixing up is needed
+
+FIXSEQ::CRTTBL	<f1,f1,f2,NULL,f2,f3> ; clean up modes (if any)
+
+f1:	db	ESC,'[?2l'	; ensure VT52 mode
+	db	ESC,'\'		; exit hold screen mode (if on)
+	db	BS,BS,BS,'   '	; clean up the "?2l" junk...
+V52GOF:	db	ESC,'G'		; exit graphics mode (if on)
+	db	200q
+
+f2:	db	ESC,'\'		; ensure end of DCS string (if any)
+	db	ESC,'<'		; ensure ANSI mode
+	db	ESC,'7'		; save cursor position
+	db	ESC,'[?6'	; ensure origin mode
+	db	    ';7l'	;  and auto wrap are off
+	db	ESC,'8'		; restore cursor position
+f3:	db	ESC,'\'		; ensure end of DCS string (if any)
+	db	ESC,'<'		; ensure ANSI mode
+	db	ESC,'[4l'	; ensure replace (not insert) mode
+	db	ESC,'[m'	; turn off all character attributes
+	db	ESC,')0'	; set graphics mode to graphics character set
+ANSGOF:	db	017q		; exit graphics mode (if on)
+	db	200q
+
+; HOMSEQ - Go to home.
+
+HOMSEQ::CRTTBL	<h1,h1,h2,h3,h2,h2> ; go to home
+
+h1:	db	ESC,'H'		; go to home
+	db	200q
+
+h2:	db	ESC,'[H'	; go to home
+	db	200q
+
+h3:	db	035q		; go to home
+FILL4:	db	0,0,0,0		; 4 fill's
+NULL:	db	200q		; null sequence
+
+; EOLSEQ - Erase from cursor to end of line.
+
+EOLSEQ::CRTTBL	<e1,e1,e2,e4,e2,e3> ; erase from cursor to end of line
+
+e1:	db	ESC,'K'		; erase from cursor to end of line
+	db	200q
+
+e2:	db	ESC,'#5'	; ensure a normal height/width line
+e3:	db	ESC,'[K'	; erase from cursor to end of line
+	db	200q
+
+e4:	db	036q		; erase from cursor to end of line
+	db	200q
+
+; EOSSEQ - Erase from cursor to end of screen.
+;	NULL => use multiple eolseq's (due to variable scrolling region)
+
+EOSSEQ::CRTTBL	<j1,j1,NULL,j3,NULL,j2> ; erase from cursor to end of screen
+
+j1:	db	ESC,'J'		; erase from cursor to end of screen
+	db	200q
+
+j2:	db	ESC,'[J'	; erase from cursor to end of screen
+	db	200q
+
+j3:	db	037q		; erase from cursor to end of screen
+	db	0,0,0,0		; 4 fill's
+	db	200q
+
+; SCUSEQ - Scroll screen up (with cursor at lower left).
+
+SCUSEQ::CRTTBL	<su1,su1,su1,VT05LF,su1,su1> ; scroll screen up
+
+su1:	db	LF		; scroll screen up
+	db	200q
+
+VT05LF:	db	LF		; scroll screen up
+	db	0,0,0,0		; 4 fill's
+	db	200q
+
+; SCDSEQ - Scroll screen down (with cursor at upper left).
+;	NULL => feature is not available
+
+SCDSEQ::CRTTBL	<sd1,sd1,sd2,NULL,sd2,sd2> ; scroll screen down
+
+sd1:	db	ESC,'I'		; scroll screen down
+	db	200q
+
+sd2:	db	ESC,'M'		; scroll screen down
+	db	200q
+
+; GONSEQ - Turn on graphics mode.
+;	NULL => feature is not available
+
+GONSEQ::CRTTBL	<g1,g1,g2,NULL,g2,g2> ; turn on graphics mode
+
+g1:	db	ESC,'F'		; turn on graphics mode
+	db	200q
+
+g2:	db	016q		; turn on graphics mode
+	db	200q
+
+; GOFSEQ - Turn off graphics mode.
+;	NULL => feature is not available
+
+GOFSEQ::CRTTBL	<V52GOF,V52GOF,ANSGOF,NULL,ANSGOF,ANSGOF> ; graphics mode off
+
+; MONSEQ - Turn on mark'd region mode.
+;	NULL => feature is not available
+
+MONSEQ::CRTTBL	<NULL,NULL,m1,NULL,m1,m1> ; turn on mark'd region mode
+
+m1:	db	ESC,'[7m'	; set reverse video attribute
+	db	200q
+
+; MOFSEQ - Turn off mark'd region mode.
+;	NULL => feature is not available
+
+MOFSEQ::CRTTBL	<NULL,NULL,m2,NULL,m2,m2> ; turn off mark'd region mode
+
+m2:	db	ESC,'[m'	; clear all attributes
+	db	200q
+
+; GRPTBL - Table of graphics mode characters.
+;
+;	Each table contains 15 bytes corresponding to the graphics
+;	mode characters for:
+;
+;		 1) a line which overflows the screen's width
+;		 2) cursor positioned on LF immediately after CR
+;		    also, "see all" mode symbol for LF
+;		 3) "see all" mode symbol for control character flag
+;		 4) "see all" mode symbol for VT
+;		 5) at end of buffer ending without FF
+;		 6) at end of buffer ending with FF
+;		    also, "see all" mode symbol for FF
+;		 7) "see all" mode symbol for HT
+;		 8) "see all" mode symbol for null spacing
+;		 9) "see all" mode symbol for CR
+;		10) "see all" mode symbol for overprint CR
+;		11) "see all" mode symbol for hex pair start
+;		12) "see all" mode symbol for compose sequence start
+;		13) "see all" mode symbol for hex pair end
+;		14) "see all" mode symbol for compose sequence end
+;		15) "see all" mode symbol for ESC
+
+GRPTBL::CRTTBL	<gr1,gr2,gr2,gr3,gr2,gr2> ; table of graphics characters
+
+gr1:	db	'h'		; right arrow
+	db	'k'		; down arrow
+	db	'g'		; plus or minus
+	db	'j'		; divided by
+	db	'~'		; paragraph
+	db	'a'		; solid rectangle
+	db	'f'		; degrees
+	db	'i'		; elipsis
+	db	'`'		; "CD"
+	db	'd'		; "5/"
+	db	'['		; no special graphic...
+	db	'<'		; no special graphic...
+	db	']'		; no special graphic...
+	db	'>'		; no special graphic...
+	db	'c'		; "3/"
+
+gr2:	db	'h'		; "NL"
+	db	'e'		; "LF"
+	db	'g'		; plus or minus
+	db	'i'		; "VT"
+	db	'`'		; diamond
+	db	'c'		; "FF"
+	db	'b'		; "HT"
+	db	'~'		; centered dot
+	db	'd'		; "CR"
+	db	'|'		; not equals
+	db	'm'		; lower left corner
+	db	'y'		; less than or equal to
+	db	'j'		; lower right corner
+	db	'z'		; greater than or equal to
+	db	'{'		; PI
+
+gr3:	db	'+'		; +
+	db	"'"		; '
+	db	'^'		; no graphics...
+	db	' '		; no graphics...
+	db	'%'		; %
+	db	'@'		; @
+	db	' '		; no graphics...
+	db	' '		; no graphics...
+	db	' '		; no graphics...
+	db	' '		; no graphics...
+	db	'['		; no graphics...
+	db	'<'		; no graphics...
+	db	']'		; no graphics...
+	db	'>'		; no graphics...
+	db	'$'		; no graphics...
+
+	IF	SCROLL
+
+SUBTTL	Necessary sequences for scrolling support
+
+; CONSEQ - Turn on cursor character attributes.
+;	NULL => feature is not available
+
+CONSEQ::CRTTBL	<NULL,NULL,a1,NULL,a1,NULL> ; cursor character attributes on
+
+a1:	db	ESC,'[1'	; set bold
+	db	    ';7m'	;  and reverse video attributes
+	db	200q
+
+; COFSEQ - Turn off cursor character attributes.
+;	NULL => feature is not available
+
+COFSEQ::CRTTBL	<NULL,NULL,a2,NULL,a2,NULL> ; cursor character attributes off
+
+a2:	db	ESC,'[m'	; clear all attributes
+	db	017q		; turn off graphics mode
+	db	200q
+
+; SAVCUR - Save cursor position and attributes.
+;	NULL => feature is not available
+
+SAVCUR::CRTTBL	<NULL,NULL,a3,NULL,a3,NULL> ; save cursor position/attributes
+
+a3:	db	ESC,'7'		; save cursor position and attributes
+	db	200q
+
+; RESCUR - Restore cursor position and attributes.
+;	NULL => feature is not available
+
+RESCUR::CRTTBL	<NULL,NULL,a4,NULL,a4,NULL> ; restore position/attributes
+
+a4:	db	ESC,'8'		; restore cursor position and attributes
+	db	200q
+
+	ENDIF
+
+SUBTTL	Necessary subroutines for "WATCH" support
+
+; NWIDTH - A new horizontal size (width) was set.
+;
+;	A =  old width
+;	HTSIZE = new width
+
+NWIDTH::			; a new width was set
+
+	call	nw2		; get sequence pointer for old width
+	push	hl		;  and save it
+	ld	c,a
+	ld	a,(HTSIZE)	; get the new width
+	call	nw2		; get new width's sequence pointer
+	pop	bc
+	call	CPHLBC
+	cp	c		; are the sequences the same?
+	ret	z		; yes, no need to emit the sequence
+	call	DOTYPE		; no, go emit sequence to change the width
+
+	IF	SCROLL
+
+	ld	a,(SCROLN)
+	or	a		; is scrolling enabled?
+	call	nz,SCREOS	; yep, position to bottom of screen
+
+	ENDIF
+
+	jp	TYPEBC		; force out any partial buffer & exit
+
+nw2:	cp	80+1		; is width 81 columns or greater?
+	ld	hl,nw4		; set sequence pointer for 80 column mode
+	ret	c		; good guess?
+	ld	hl,nw5		; set sequence pointer for 132 column mode
+	ret			; exit
+
+nw4:	CRTTBL	<NULL,NULL,nw6,NULL,nw6,NULL> ; 80 column mode
+
+nw6:	db	ESC,'[?3l'	; clear 132 column mode
+	db	200q
+
+nw5:	CRTTBL	<NULL,NULL,nw7,NULL,nw7,NULL> ; 132 column mode
+
+nw7:	db	ESC,'[?3h'	; set 132 column mode
+	db	200q
+
+; USRSET - Set a user controlled parameter.
+;
+;	HL =  user parameter number (256.<=x<=32767.)
+;	DE =  new user parameter value
+
+USRSET::      			; set a user controlled parameter
+	ret   			; exit
+
+; USRPRM - Read a user controlled parameter.
+;
+;	HL =  user parameter number (256.<=x<=32767.)
+;
+; Returns:
+;	HL =  user parameter value
+
+USRPRM::      			; read a user controlled parameter
+	ret   			; exit
+
+; DIGITS - Output ASCII digits.
+;
+;	A = number to output, 0-based
+;
+; Preserves BC.
+
+DIGITS:	push	bc
+	inc	a		; ANSI wants number "1" based
+	ld	d,0
+	ld	b,100
+	call	DIVB		; divide for hundreds
+	ld	b,10
+	call	DIVB		; divide for tens
+	call	dv3		; output units
+	pop	bc
+	ret
+
+DIVB:	ld	c,-1
+dv1:	inc	c
+	sub	b
+	jr	nc,dv1
+	add	a,b
+	inc	c
+	dec	c
+	jr	nz,dv2
+	inc	d
+	dec	d
+	ret	z
+dv2:	ld	e,a
+	ld	d,1
+	ld	a,c
+dv3:	add	a,'0'		; make into an ASCII digit
+	call	TYPEBF		; output character
+	ld	a,e
+	ret
+
+; DIRECT - Do direct cursor addressing.
+;
+;	B =  desired line number (row), 0-based
+;	C =  desired column number, 0-based
+;	PRELIN = current cursor line number (row), 0-based
+;	PRECOL = current cursor column number, 0-based
+
+DIRECT::
+	ld	a,b
+	ld	hl,PRELIN
+	sub	(hl)		; find # lines (rows) to move
+	jr	z,dir4		; none, line (row) is already correct
+	cp	1		; some, are we only going to the next line?
+	ld	e,a
+	jr	nz,dir1		; nope, we must go further than that...
+	ld	a,c
+	or	a		; are we going to the next line's first column?
+	jr	z,dir2		; yes, a simple CR/LF will do that
+dir1:	ld	a,(PRECOL)
+	cp	c		; is column number already correct?
+	jr	nz,dir9		; nope, do direct cursor addressing
+	ld	hl,dir18	; set sequence for cursor down (& up)
+	ld	a,e
+	or	a		; check that movement direction
+	jr	dir6		;  and go use it
+
+dir2:	ld	a,LF		; set character to LF
+	call	TYPEBF		;  and go output it
+dir3:	ld	a,CR-40q	; set final character to CR (less 40q)
+	jr	dir12		;  and go exit outputting final
+
+dir4:	ld	a,(CRTYPE)	; get the scope type
+	or	a		; check for VT52 (0) scope type
+	jr	nz,dir5		; not a VT52
+	ld	b,24		; this is to help stop VT52 from flicker...
+dir5:	ld	hl,dir19	; set sequence for cursor right (& left)
+	ld	a,c		; copy desired column number
+	or	a
+	jr	z,dir3		; going to first column, treat specially
+	push	hl
+	ld	hl,PRECOL
+	sub	(hl)		; else find # columns to move
+	pop	hl
+	ld	e,a
+dir6:	jp	p,dir7		; we need to move the cursor down -or- right
+	neg	a		; correct for a positive movement amount
+	ld	de,CRTMAX+2
+	add	hl,de		;  and change to cursor up -or- left
+	ld	e,a
+dir7:	push	hl
+	ld	hl,dir20
+	ld	a,(CRTYPE)	; get the scope type
+	call	ADDHLA
+	ld	a,e
+	cp	(hl)		; within the maximum range?
+	pop	hl
+	jr	nc,dir9		; nope, do direct cursor addressing
+	ld	b,e		; yep, put the count into register B
+	ld	a,(CRTYPE)
+	ld	e,a
+	push	hl
+	ld	hl,dir21
+	call	ADDHLA
+	ld	a,(hl)
+	pop	hl
+	or	a		; ANSI mode?
+	jr	nz,dir13	; yes, do differently
+dir8:	call	DOTYPE		; do 1 cursor down/up -or- right/left
+	djnz	dir8		;  and loop...
+	ret			;   then exit
+
+dir9:	ld	hl,dir22	; set sequence for direct cursor addressing
+	call	DOTYPE		;  and start direct cursor addressing
+	ld	a,(CRTYPE)
+	ld	e,a
+	ld	hl,dir21
+	call	ADDHLA
+	ld	a,(hl)
+	or	a		; ANSI mode?
+	jr	nz,dir14	; yes, do differently
+	call	dir12		; no, adjust and output line number (row)
+	ld	a,e
+	cp	6		; VT05 (6) needing fill?
+	jr	nz,dir10	; nope
+	ld	hl,dir23	; yep, set filler sequence
+	call	DOTYPE		;  and go do it
+dir10:	ld	a,c		; now set column number
+dir12:	add	a,40q		; adjust line (row) or column number
+	jp	TYPEBF		; output character, then exit
+
+dir13:	ld	a,e
+	call	ADDHLA		; index by the scope type
+	ld	a,(hl)
+	push	af		;  and stack the final character (less 40q)
+	ld	hl,dir22	; set start of move sequence
+	call	DOTYPE		;  and go do it
+	ld	a,b		; copy the move count
+	dec	a		;  making it 0 based
+	jr	dir16		; now go do it
+
+dir14:	push	af		; save final character (less 40q)
+	ld	a,b		; copy the line number (row)
+	or	a
+	call	nz,DIGITS	; output as ASCII digits if not "1"
+	ld	a,';'		; set the separator
+	call	TYPEBF		;  and output it
+	ld	a,c		; copy the column number
+	or	a
+dir16:	call	nz,DIGITS	; output as ASCII digits if not "1"
+dir17:	pop	af		; set the final character (less 40q)
+	jr	dir12		;  and go exit outputting final
+
+dir18:	CRTTBL	<dir24,dir24,'B'-40q,VT05LF,'B'-40q,'B'-40q> ; cursor down
+	CRTTBL	<dir25,dir25,'A'-40q,dir26, 'A'-40q,'A'-40q> ; cursor up
+
+dir19:	CRTTBL	<dir27,dir27,'C'-40q,dir28,'C'-40q,'C'-40q> ; Cursor right
+	CRTTBL	<dir29,dir29,'D'-40q,dir30,'D'-40q,'D'-40q> ; Cursor left
+
+dir20:	dw	(2+1+0+1)/2	; <ESC><Y><L><C> vs. n*(<ESC><B/A/C/D>)
+	dw	(2+1+0+1)/2	; <ESC><Y><L><C> vs. n*(<ESC><B/A/C/D>)
+	dw	-1		; <ESC><[><L><;><C><H> vs. <ESC><[><N><B/A/C/D>
+	dw	(1+1+4+1)/1	; <^N><L><0><0><0><0><C> vs. n*(<^X/BS>)
+	dw	-1		; <ESC><[><L><;><C><H> vs. <ESC><[><N><B/A/C/D>
+	dw	-1		; <ESC><[><L><;><C><H> vs. <ESC><[><N><B/A/C/D>
+
+dir21:	CRTTBL	<0,   0,   'H'-40q,0,  'H'-40q,'H'-40q> ; ANSI mode DCA final (-40q)
+dir22:	CRTTBL	<dir31,dir31, ANSI,dir32, ANSI, ANSI> ; start DCA sequence
+dir23:	CRTTBL	<NULL,NULL,NULL,FILL4,NULL,NULL> ; fill as required
+
+dir24:	db	ESC,'B'		; VT52 & VT100(VT52) => <ESC><B>
+	db	200q
+
+dir25:	db	ESC,'A'		; VT52 & VT100(VT52) => <ESC><A>
+	db	200q
+
+dir26:	db	032q		; VT05 => <CTRL/Z>
+	db	0,0,0,0		;  & 4 fill's
+	db	200q
+
+dir27:	db	ESC,'C'		; VT52 & VT100(VT52) => <ESC><C>
+	db	200q
+
+dir28:	db	030q		; VT05 => <CTRL/X>
+	db	200q
+
+dir29:	db	ESC,'D'		; VT52 & VT100(VT52) => <ESC><D>
+	db	200q
+
+dir30:	db	BS		; VT05 => <BS>
+	db	200q
+
+dir31:	db	ESC,'Y'		; VT52 & VT100(VT52) => <ESC><Y>
+	db	200q
+
+dir32:	db	016q		; VT05 => <CTRL/N>
+	db	200q
+
+ANSI:	db	ESC,'['		; VT100(ANSI), VT102, & VK100 => <ESC><[>
+	db	200q
+
+	IF	SCROLL
+
+; SETSCR - Set scrolling region.
+;
+;	B = starting line number (row) of scrolling region, 0-based
+;	C = size of scrolling region
+
+SETSCR::ld	hl,sr1		; set sequence to start the operation
+	call	DOTYPE		;  and go do it
+	ld	a,b
+	call	DIGITS		; emit the starting line (row) as digits
+	ld	a,';'		; set the ";" separator
+	call	TYPEBF		;  and output it
+	ld	a,b
+	add	a,c		; calculate the ending scrolled line (row) +1
+	dec	a		;  then correct it
+	call	DIGITS		; emit ending line (row) as digits
+	ld	hl,sr2		; set sequence to end the operation
+	call	DOTYPE		;  and go do it
+	jp	SCRHOM		; exit by going to home...
+
+sr1:	CRTTBL	<NULL,NULL,ANSI,NULL,ANSI,NULL> ; set scrolling sequence start
+
+sr2:	CRTTBL	<NULL,NULL, sr3,NULL, sr3,NULL> ; set scrolling sequence end
+
+sr3:	db	'r'		; end the ANSI scrolling region sequence
+	db	200q
+
+	ENDIF	; SCROLL
+
+	ENDIF	; WATCH
+
+	IF	IMMEDC
+
+SUBTTL	Necessary subroutine for Immediate Mode command support
+
+TECOLS::ld	hl,(QPNTR)
+	ld	a,h
+	or	l		; is this the first input request?
+	jr	nz,tec1		; nope, can't be immediate mode command
+	ld	hl,EDIT
+	bit	D0$IMD,(hl)	; are immediate mode commands allowed?
+	jr	z,tec1		; nope, quit right now
+	ld	a,(INDIR)
+	or	a		; an indirect command file active?
+	jr	nz,tec1		; yep, no immediate commands wanted here
+	ld	hl,(QZ)		; get current Q-reg active storage size
+	ld	bc,20
+	add	hl,bc		; and add in a fudge factor
+	ld	bc,(QMAX)
+	call	CPHLBC		; is enough space free to play with?
+	jr	nc,tec1		; not enough space, don't try for an immediate
+	ld	hl,tec2
+	push	hl		; there's enough space, check for immediates
+tec1:	jp	LISTEN		; go call the real LISTEN routine
+
+tec2:	call	DECODE		; go possibly decode a sequence
+	ret	c		; no sequence was decoded...
+	push	af		; save the sequence final code/value
+	ld	a,c
+	push	af		; save the sequence type code
+	ld	hl,ETYPE
+	bit	T0$CRT,(hl)	; scope-type terminal?
+	jr	z,tec3		; no
+	call	DELLIN		; yes, erase TECO's prompt
+	ld	a,LF		; set a "deleted" character of LF
+	call	DELCHR		;  to move the cursor up a line
+tec3:	ld	hl,0
+	ld	(ERRPOS),hl	; no error position if storing
+	ld	(QLCMD),hl	; no last command if storing anything
+	ld	hl,(QZ)		; get relative place to store characters
+	ld	de,(QRSTOR)
+	add	hl,de		; and make it absolute
+	ex	de,hl
+	ld	bc,tec7		; get pointer to the command string layout
+	call	tec6		; store first part of command
+	pop	af
+	ld	(de),a		; save type code first
+	inc	de
+	call	tec6		; store second part of command
+	pop	af
+	ld	(de),a		; save character code second
+	inc	de
+	call	tec6		; store final part of command
+	ld	a,ESC		; set to return with an Escape
+	ld	l,a
+	ld	h,0
+	ld	(TEMP),hl	; save character last stored (the ESC)
+	ret			; return
+
+tec6:	ld	a,(bc)		; get command string character
+	inc	bc
+	or	a
+	ret	z		; return if null
+	ld	(de),a		; else store it
+	inc	de
+	ld	hl,(QZ)
+	inc	hl		; indicate 1 more in command Q-register
+	ld	(QZ),hl
+	ld	hl,(QPNTR)
+	inc	hl
+	ld	(QPNTR),hl
+	jr	tec6
+
+tec7:	db	'^' AND 37q,0,',','^' AND 37q,0,'MA',ESC,0 ; prototype command
+
+SUBTTL	Necessary subroutine for :^T command support
+
+TECOLT::call	TLISTN		; get the first character
+	ld	c,0		; set code 0 for normal character
+	bit	6,a		; a control character?
+	ret	nz
+	bit	5,a
+	ret	nz		; nope, go exit with code 0
+	inc	c		; set code 1 for control character
+	cp	CR		; is it CR?
+	jr	z,tcrlf		; yes, go read the LF after the CR
+	call	DECODE		; go possibly decode a sequence
+	ret	c		; no sequence decoded...
+	inc	c		; bias the sequence type code
+	inc	c		;  by two
+	ret			; exit
+
+tcrlf:	call	TLISTN		; read the LF after the CR
+	ld	a,CR		; restore returned code as CR
+	ret			;  and exit
+
+; DECODE - Decode ESC/SS3/CSI sequence if needed.
+;
+;	A = original character (<ESC>, <SS3>, OR <CSI> => decode)
+;
+; If no decode (not <ESC>, <SS3>, OR <CSI>) then
+;
+;	CY flag set
+;	A = original character
+;
+; If decoded (<ESC>, <SS3>, OR <CSI>) then
+;
+;	CY flag clear
+;	A = sequence final code/value
+;	C = sequence type code:
+;		0 => <ESC><Ctrl-char>
+;		1 => <ESC><char>
+;		     <ESC><O><UC-char>
+;		     <SS3><UC-char>
+;		     <ESC><[><char>
+;		     <CSI><char>
+;		2 => <ESC><?><char>
+;		     <ESC><O><LC-char>
+;		     <SS3><LC-char>
+;		3 => <ESC><[><digit(s)><tilde>
+;		     <CSI><digit(s)><tilde>
+
+DECODE:	cp	ESC		; is it <ESC>?
+	jr	z,dec1		; yes, so go decode
+	cp	217q		; is it <SS3>?
+	jr	z,dec1		; yes, so go decode
+	cp	233q		; is it <CSI>?
+	scf
+	ret	nz		; none of the above, exit CY=1
+dec1:	ld	hl,(ETYPE)
+	push	hl		; save original ET flag
+	set	T1$CC,h		; Ctrl/C trap
+	set	T0$LC,l		; enable lower case
+	res	T0$CKE,l	; always stall
+	ld	(ETYPE),hl
+	ld	c,0		; set code for <ESC><Ctrl-char> (0)
+	or	a		; was initial character <SS3> or <CSI>?
+	jp	m,dec9		; yep, do special processing...
+	call	TLISTN		; read the next character
+	ld	b,a
+	and	NOT 237q	; a control character?
+	ld	a,b
+	jr	z,dec6		; yep, that's code 0
+	inc	c		; nope, set code for <ESC><char> (1)
+	cp	'['		; is it <ESC><[><char>?
+	jr	z,dec10		; yes, we must do further checking...
+	cp	'?'		; is it <ESC><?><char>?
+	jr	z,dec3		; yes, that's code 2 on the next character
+	cp	'O'		; is it <ESC><O><char>?
+	jr	nz,dec5		; none of the above, it's code 1
+dec2:	call	TLISTN		; we need the next character at this point
+	cp	'A'		; is it upper case alphabetic?
+	jr	c,dec4		; nope, use code 2
+	cp	'Z'+1		; really upper case alphabetic?
+	jr	nc,dec4		; nope, use code 2
+	jr	dec5		; yep, it's code 1
+
+dec3:	call	TLISTN		; read the final character
+dec4:	inc	c		; set code for <ESC><?><char> (2)
+dec5:	and	37q		; trim character to 5 bits
+dec6:	ld	hl,ETYPE+1
+	bit	T1$CC,(hl)	; is Ctrl/C trap still on?
+	jr	nz,dec7		; yes
+	pop	hl
+	res	T1$CC,h		; no, ensure it stays off
+	push	hl
+dec7:	pop	de
+	ld	b,a
+	ld	hl,(ETYPE)
+	ld	a,e
+	and	0+(1 SHL T0$CKE) OR (1 SHL T0$LC)	; trim saved ETYPE
+	ld	e,a
+	ld	a,l
+	and	NOT ((1 SHL T0$CKE) OR (1 SHL T0$LC))	; turn off our bits
+	or	e
+	ld	l,a
+	ld	a,d
+	and	0+(1 SHL T1$CC)
+	ld	d,a
+	ld	a,h
+	and	NOT (1 SHL T1$CC)
+	or	d
+	ld	h,a
+	ld	(ETYPE),hl	; then restore original ETYPE
+	ld	a,b
+	or	a		; clear CY for decoded sequence
+	ret			; exit
+
+dec9:	inc	c		; set code for <ESC><char> (1)
+	cp	217q		; was initial character <SS3>?
+	jr	z,dec2		; yep, go check the next character...
+dec10:	call	TLISTN		; get character following <ESC><[>
+	call	dec12		; check for digit (0-9) range
+	jr	nc,dec5		; not a digit, it's code 1
+	ld	c,0		; else zero our sequence value
+dec11:	ld	a,c		; get old value *1
+	add	a,a		; now have old value *2
+	add	a,a		;  then *4
+	add	a,c		; form old value *5
+	add	a,a		; now old value *10
+	add	a,b		; add new digit to old value
+	sub	'0'		;  fixing ASCII offset
+	ld	c,a
+	call	TLISTN		; get the next character
+	call	dec12		; check for still digit (0-9) range
+	jr	c,dec11		; a digit, loop...
+	ld	a,c		; else move sequence value to here
+	ld	c,3		; code for <ESC><[><digit(s)><tilde> (3)
+	jr	dec6		; go exit
+
+dec12:	ld	b,a		; copy the character
+	sub	'0'		;  and convert (possible) digit to binary
+	cp	9+1		; compare against highest valid binary digit
+	ld	a,b
+	ret			;  and exit w/ CY clear if non-digit
+
+	ENDIF	; IMMEDC
+
+	TITLE	RUBOUT - Rubout and Ctrl-U processing
+SUBTTL	Rubout routine
+
+; DELCHR - Delete character from terminal line
+;
+; This routine processes a rubout typed by the user. In normal mode, the
+; last character in the line is simply echoed. In CRT mode, the character
+; is made to disappear. Most characters are deleted by the backspace-space-
+; backspace sequence. TABs are done by erasing and retyping the line.
+; Vertical motion characters are handled with cursor up commands.
+;
+; Inputs:
+;
+;	A = character to delete
+;
+; Outputs:
+;
+; 	A,BC,DE,HL clobbered
+
+DELCHR::
+	ld	hl,ETYPE
+	bit	T0$CRT,(hl)	; check if CRT mode
+	jp	z,TYPE		; type the character and exit
+	ld	de,(CRTYPE)	; get CRT type
+	ld	d,0
+	ld	hl,(CRTERC)	; get addr of "erase character" sequence table
+	add	hl,de		; index into table
+	ld	e,(hl)		; get rubout string
+	inc	hl
+	ld	d,(hl)
+	ex	de,hl
+	ld	c,1		; and count to do once
+	cp	SPACE		; if the char is a normal graphic
+	jr	nc,dc2		; that's it
+	cp	ESC		; if alt mode
+	jr	z,dc2		; also single character
+	sla	c		; assume double character sequence
+	cp	CR+1		; see if cursor motion character
+	jr	nc,dc2		; no
+	cp	BS		;
+	jr	c,dc2		; no
+	sra	c		; handle vertical motion - assume 1
+	cp	LF		; check for line feed
+	jr	z,dc1		; yes - up one line
+	ld	c,4		; assume 4 lines for vertical tab
+	cp	VT		;
+	jr	z,dc1		; branch if yes
+	sla	c		; assume 8 lines for form feed
+	cp	FF		; if none of the above
+	jr	nz,dc4		; reprint the line
+
+; To here to do cursor up sequences
+
+dc1:	ld	hl,(CRTCUP)	; get cursor up descriptor
+	call	PRISEQ		; output one cursor up(s)
+	jp	TYPENC		; go fix up cursor
+
+; To here to backspace and erase a character or two
+
+dc2:	ex	de,hl
+	ld	hl,TTLNSZ
+	ld	a,(TABCNT)
+	cp	(hl)		; see if we are at the edge of the screen
+	ex	de,hl
+	jr	nc,dc4		; branch if yes - reprint line
+	sub	c
+	ld	(TABCNT),a	; correct position
+	jp	m,dc3		; we're rubbing over a line wrap...
+	call	XXXSEQ		; output normal rubout sequence(s)
+	jp	TYPENC		; go fix up cursor - flush the typeout buffer
+				;  and exit
+
+dc3:	call	ERASE		; we are rubbing out over a line wrap
+	call	PRICU1		; so move up one line
+
+; To here to reprint a line
+
+dc4:	call	ERASE		; erase the line
+	jp	PRTLIN		; reprint the line; exit
+
+; Subroutine to just erase the current line
+
+ERASE:	xor	a
+	ld	(TABCNT),a	; show line empty
+	ld	hl,(CRTERL)	; get control string descriptor
+	call	PRISQ1		; and output the sequence once
+	jp	TYPENC		; flush the type out buffer; exit
+
+; Subroutines to output sequences
+
+PRICU1:	ld	hl,(CRTCUP)	; set base for cursor up
+PRISQ1:	ld	c,1		; set # times to once
+PRISEQ:	ld	de,(CRTYPE)
+	ld	d,0
+	add	hl,de		; form the correct pointer
+	ld	a,(hl)		; get pointer to: cnt, data
+	inc	hl
+	ld	h,(hl)
+	ld	l,a
+XXXSEQ:	ld	a,(TABCNT)	; save current position
+	push	af
+	push	hl		; save pointer to: cnt, data
+	ld	b,(hl)		; get byte count
+	inc	hl
+s1:	ld	a,(hl)		; pick up each character
+	inc	hl
+	push	hl
+ if 0
+	push	bc
+	call	TYPEC		; and output it (C<>0!)
+	pop	bc
+ else
+	call	TYPEBF		; and output it
+ endif
+	pop	hl
+	djnz	s1		; loop for all...
+	pop	hl		; restore pointer to: cnt, data
+	pop	af
+	ld	(TABCNT),a	; restore the position
+	dec	c
+	jr	nz,XXXSEQ	; and loop for # times...
+	ret			; then return
+
+SUBTTL	Control-U routine
+
+; DELLIN - Process Ctrl/U character
+;
+; This routine handles the Ctrl/U character.
+; Normal mode means just echoing CRLF, CRT mode erases the current line.
+
+DELLIN::
+	ld	hl,ETYPE
+	bit	T0$CRT,(hl)	; check for CRT mode
+	jr	nz,ERASE	; yes - use common code above
+	jp	CRLF		; output CRLF with TECO routine
+
+	END
