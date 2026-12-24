@@ -20,14 +20,14 @@
 ; - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 ; Revision history (latest first):
 ;
-; edit 7, 4-Dec-2021 by H. Peraza: don't display transfer status Kermit
+; edit 7, 4-Dec-2021 by H. Peraza: don't display transfer status if Kermit
 ;       is in Remote mode.
 ;
 ; edit 6, 29-Mar-2021 by H. Peraza: implemented the server CD and SPACE
 ;       commands.
 ;
 ; edit 5, 28-Mar-2021 by H. Peraza: implemented the server DIR command.
-;       The output of the DIR routine is captured and send as a series
+;       The output of the DIR routine is captured and sent as a series
 ;       of packets to the remote client.
 ;
 ; edit 4, 21-Mar-2021 by H. Peraza: get and send commands already working.

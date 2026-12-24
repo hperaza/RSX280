@@ -184,7 +184,7 @@ TQ.IP	equ	0		; input pointer
 TQ.OP	equ	TQ.IP+1		; output pointer
 TQ.BUF	equ	TQ.OP+1		; buffer
 
-; File open bit numbers (see FOPNFL)
+; File Open bit flag numbers (see FOPNFL)
 
 DFBIT	equ	0		; directory open bit flag
 RFBIT	equ	1		; read file open bit flag
@@ -2900,7 +2900,7 @@ NFILES:	defs	2		; number of files listed by the DIR command
 CLFACT:	defs	1		; cluster factor
 BMP:	defs	1		; bitmap byte
 CCNT:	defs	3		; cluster count
-NBLKS:	defs	3		; total number blocks on device
+NBLKS:	defs	3		; total number of blocks on device
 FREBKS:	defs	3		; number of free blocks
 
 	end

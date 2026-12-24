@@ -57,7 +57,7 @@ To avoid having to type the above commands every time, you can save them into a 
 `run $kermit` (if Kermit-180 is not installed)  
 `ker` (if Kermit-180 is installed as ...KER)  
 Once it is running, setup the communication parameters. The following settings were used on a Z280RC running RSX280:  
-`set line tt3:` (or whatever line the Z280RC is connected to the PC)  
+`set line tt3:` (or whatever line the Z280RC uses to connect to the PC)  
 `set parity space` (or `set parity none`, but must match the PC settings above)  
 `set file-mode binary`  
 As with the PC Kermit, you can save the above command sequence into a text file for later execution via the `take` command. If you name the file `kermit.ini` and place it into your user's directory, Kermit-180 will execute it automatically on startup.
@@ -78,4 +78,4 @@ The filename completion (e.g. for DIR or ERA commands) is not working fully corr
 
 The current version of Kermit-180 is not able to process file attribute information, and therefore the correct file type (text or binary) has to be set manually at both ends before starting the transfer.
 
-Some modern Kermit programs (e.g. C-Kermit 9.0 on Linux) don't prefix all control characters by default as the protocol specifies, and therefore file transfers the PC to the Z280RC may fail randomly. The solution is to use the `set control-character prefixed all` command at the PC side. I'd recommend using `set file patterns off` and `set transfer mode manual` as well, otherwise C-Kermit will try to switch automatically to ascii mode when transferring text files in binary mode without Kermit-180 being aware of the change. The result is a text file with duplicated carriage return characters being received at the RSX180/280 side if the file at the PC side already had CR/LF line endings.
+Some modern Kermit programs (e.g. C-Kermit 9.0 on Linux) don't prefix all control characters by default as the protocol specifies, and therefore file transfers from the PC to the Z280RC may fail randomly. The solution is to use the `set control-character prefixed all` command at the PC side. I'd recommend using `set file patterns off` and `set transfer mode manual` as well, otherwise C-Kermit will try to switch automatically to ascii mode when transferring text files in binary mode without Kermit-180 being aware of the change. The result is a text file with duplicated carriage return characters being received at the RSX180/280 side if the file at the PC side already had CR/LF line endings.
