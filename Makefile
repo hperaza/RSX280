@@ -25,13 +25,13 @@ sysmod = startup.rel drivers.lib kernel.lib sysdat.rel
 sysdirs = boot drivers kernel
 
 # Source of utilities
-utildirs = ldr filesys mcr pip icp rmd vmr utils prvutl ted vdo mce zap cpm calc
+utildirs = ldr filesys mcr pip icp rmd vmr utils editors prvutl mce zap cpm calc
 
 # Import user settings
 include $(PWD)/Config.make
 
 # Compile a system image, boot sector, mcr, help and utilities
-all: update-incs system filesys libs cli utils progdev test games kermit
+all: update-incs system filesys libs cli utils editors progdev test games kermit
 
 # Build the Linux tools
 linux-tools:
@@ -122,8 +122,6 @@ utils: libs system
 	@cp -u libs/fcslib/fcslib.lib pip
 	@cp -u libs/syslib/syslib.lib vmr
 	@cp -u libs/syslib/syslib.lib rmd
-	@cp -u libs/syslib/syslib.lib ted
-	@cp -u libs/syslib/syslib.lib vdo
 	@cp -u libs/syslib/syslib.lib zap
 	@cp -u libs/syslib/syslib.lib mce
 	@cp -u libs/fcslib/fcslib.lib mce
@@ -140,6 +138,13 @@ utils: libs system
 		echo Making all in $$i ; \
 		(cd $$i; ${MAKE} all) ; \
 	done
+
+# Compile the editors
+editors: libs system
+	@cp -u libs/syslib/syslib.lib editors/teco
+	@cp -u libs/syslib/syslib.lib editors/ted
+	@cp -u libs/syslib/syslib.lib editors/vdo
+	@(cd editors; ${MAKE} all)
 
 # Compile the program-development applications
 progdev: libs system
@@ -314,10 +319,6 @@ copy-utils: cli utils
 	@echo "import icp/icp.tsk icp.tsk /c" >> copy.cmd
 	@echo "delete mce.tsk" >> copy.cmd
 	@echo "import mce/mce.tsk mce.tsk /c" >> copy.cmd
-	@echo "delete vdo.tsk" >> copy.cmd
-	@echo "import vdo/vdo.tsk vdo.tsk /c" >> copy.cmd
-	@echo "delete ted.tsk" >> copy.cmd
-	@echo "import ted/ted.tsk ted.tsk /c" >> copy.cmd
 	@echo "delete zap.tsk" >> copy.cmd
 	@echo "import zap/zap.tsk zap.tsk /c" >> copy.cmd
 	@echo "delete calc.tsk" >> copy.cmd
@@ -344,6 +345,36 @@ copy-help:
 		echo "delete "`basename $$i` >> copy.cmd ; \
 		echo "import "$$i" "`basename $$i` >> copy.cmd ; \
 	done
+	@echo "dir" >> copy.cmd
+	@echo "quit" >> copy.cmd
+	$(VOL180) $(image) < copy.cmd
+	@rm copy.cmd
+
+# Copy the text editors to the disk image
+copy-editors: editors
+	@echo "cd system" > copy.cmd
+	@echo "delete ted.tsk" >> copy.cmd
+	@echo "import editors/ted/ted.tsk ted.tsk /c" >> copy.cmd
+	@echo "delete vdo.tsk" >> copy.cmd
+	@echo "import editors/vdo/vdo.tsk vdo.tsk /c" >> copy.cmd
+	@echo "delete teco.tsk" >> copy.cmd
+	@echo "delete teco.ini" >> copy.cmd
+	@echo "delete vtedit.tec" >> copy.cmd
+	@echo "delete squ.tec" >> copy.cmd
+	@echo "delete unsqu.tec" >> copy.cmd
+	@if [ "${size}" -ge "3000" ]; then \
+		echo "import editors/teco/teco.tsk teco.tsk /c" >> copy.cmd ; \
+		echo "import editors/teco/lib/teco.ini teco.ini" >> copy.cmd ; \
+		echo "import editors/teco/lib/vtedit.tec vtedit.tec" >> copy.cmd ; \
+		echo "import editors/teco/lib/squ.tec squ.tec" >> copy.cmd ; \
+		echo "import editors/teco/lib/unsqu.tec unsqu.tec" >> copy.cmd ; \
+		echo "dir" >> copy.cmd ; \
+		echo "cd test" >> copy.cmd ; \
+		echo "delete pi.tes" >> copy.cmd ; \
+		echo "delete pi.tec" >> copy.cmd ; \
+		echo "import editors/teco/lib/pi.tes pi.tes" >> copy.cmd ; \
+		echo "import editors/teco/lib/pi.tec pi.tec" >> copy.cmd ; \
+	fi
 	@echo "dir" >> copy.cmd
 	@echo "quit" >> copy.cmd
 	$(VOL180) $(image) < copy.cmd
@@ -471,8 +502,8 @@ copy-kermit: kermit
 
 # Copy everything to the disk image.
 copy-all: copy-system copy-utils copy-help \
-          copy-progdev copy-basic copy-test \
-          copy-kermit copy-games copy-cpm
+          copy-editors copy-progdev copy-basic \
+          copy-test copy-kermit copy-games copy-cpm
 
 # Configure system
 sysvmr-old:

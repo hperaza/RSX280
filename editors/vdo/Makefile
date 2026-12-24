@@ -1,10 +1,10 @@
 # Path to Linux utilities
 ZXCC   = zxcc
-VOL180 = ../Tools/linux/vol180/vol180
+VOL180 = ../../Tools/linux/vol180/vol180
 
 # Path to CP/M utilities
-ZSM4   = ../Tools/cpm/zsm4.com
-TKB    = ../Tools/cpm/tkb.com
+ZSM4   = ../../Tools/cpm/zsm4.com
+TKB    = ../../Tools/cpm/tkb.com
 
 .PREFIX:
 .PREFIX: .mac .rel
