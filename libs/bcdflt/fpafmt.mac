@@ -2,11 +2,11 @@
 
 	ident	/1.4/
 
-	public	FMTFPA
+	public	FPAFMT
 
 	extrn	?LBUFF,FR0,?EXP,?FLAG
 
-; Formatted Floating Point -> ASCII conversion
+; Floating Point -> ASCII conversion, formatted version
 ;
 ; Entry: FR0 = floating point number
 ;        HL  = address of output buffer
@@ -19,7 +19,7 @@
 
 	cseg
 
-FMTFPA:	ld	(SAVSP),sp	; save stack pointer for error recovery
+FPAFMT:	ld	(SAVSP),sp	; save stack pointer for error recovery
 	ld	(IOPTR),hl	; save output buffer pointer
 	ld	(?FLAG),a	; save leading zero-suppress flag
 	ld	(FMT),bc	; save format and precision
@@ -45,14 +45,14 @@ FMTFPA:	ld	(SAVSP),sp	; save stack pointer for error recovery
 
 	ld	a,(FR0)		; get exponent
 	or	a		; zero?
-	jr	z,ffmt		; yes -> use float format
+	jr	z,ffmt		; yes -> use Float format
 
 	and	7Fh		; clear sign bit, leave exponent bits
 	cp	3Fh		; exponent < bias-1? (number < 0.01)
-	jr	c,fexp		; yes -> use exponential form
+	jr	c,fexp		; yes -> use Exponential form
 
 	cp	45h		; exponent >= bias+5? (number >= 10000000000)
-	jr	nc,fexp		; yes -> use exponential form
+	jr	nc,fexp		; yes -> use Exponential form
 
 ffmt:	; Float format
 

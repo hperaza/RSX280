@@ -10,7 +10,6 @@ TKB    = ../Tools/cpm/tkb.com
 .SUFFIXES: .mac .rel
 
 SRCS = calc.mac \
-	format.mac \
 	termdef.mac \
 	cpmio.mac \
 	rsxio.mac
@@ -23,10 +22,10 @@ $(OBJS): %.rel: %.mac *.inc
 	$(ZXCC) $(ZSM4) -"="$</l
 
 calc.com: $(OBJS) *.lib # using RSX180 SYSLIB on CP/M for ALLOC/FREE
-	$(ZXCC) $(TKB) -"calc/of:c,calccpm=termdef,calc,format,cpmio,syslib/lb,bcdflt/lb"
+	$(ZXCC) $(TKB) -"calc/of:c,calccpm=termdef,calc,cpmio,syslib/lb,bcdflt/lb"
 
 calc.tsk: $(OBJS) *.lib
-	$(ZXCC) $(TKB) -"calc/of:t,,calc=termdef,calc,format,rsxio,bcdflt/s,fcslib/s,syslib/s/task=...cal/ext=12000"
+	$(ZXCC) $(TKB) -"calc/of:t,,calc=termdef,calc,rsxio,bcdflt/s,fcslib/s,syslib/s/task=...cal/ext=12000"
 
 clean:
 	rm -f $(OBJS) calc.com calc.tsk *.sym *.prn *.map core *~ *.\$$\$$\$$

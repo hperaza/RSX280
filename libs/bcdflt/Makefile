@@ -18,6 +18,7 @@ SRCS = afp.mac \
 	fneg.mac \
 	fnorm.mac \
 	fpa.mac \
+	fpafmt.mac \
 	fpdat.mac \
 	fpclr.mac \
 	fpi.mac \
@@ -55,7 +56,7 @@ bcdflt.lib: $(OBJS)
 	@cp $@ src.lib
 	$(ZXCC) $(LBR) -"$@=src.lib,xform,plyevl,fadd,fmul,fdiv,fcmp,fpmisc"
 	@cp $@ src.lib
-	$(ZXCC) $(LBR) -"$@=src.lib,afp,fpa,ifp,fpi,denorm,fnorm,pshpop"
+	$(ZXCC) $(LBR) -"$@=src.lib,afp,fpa,fpafmt,ifp,fpi,denorm,fnorm,pshpop"
 	@cp $@ src.lib
 	$(ZXCC) $(LBR) -"$@=src.lib,ftrunc,rolfr,isint,fpclr,fpload,fpmove,fpdat"
 	@rm src.lib

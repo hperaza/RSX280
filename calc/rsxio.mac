@@ -53,7 +53,7 @@ TTAST:	ex	(sp),hl		; fetch argument
 	call	qput		; store char in queue
 	ld	e,TTEFN
 	SC	.SETF		; and set event flag
-ast5:	pop	ix
+	pop	ix
 	pop	bc
 	pop	de
 	pop	hl

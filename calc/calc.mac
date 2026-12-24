@@ -20,7 +20,7 @@ DEL	equ	7Fh
 
 	extrn	MINIT,MALLOC,MFREE,MSIZE
 
-	extrn	ZFR0,FLD0R,FLD1R,FST0R,FCMP,AFP,FMTFPA,FPUSH,FPOP
+	extrn	ZFR0,FLD0R,FLD1R,FST0R,FCMP,AFP,FPAFMT,FPUSH,FPOP
 	extrn	FABS,FNEG,FADD,FSUB,FMUL,FDIV,FPOW,FCOPY,FMOVE
 	extrn	FINT,FSGN,IFP,SQR,SIN,COS,ATN,EXP,EXP10,LOG,LOG10
 	extrn	ISINT,FR0,FR1,FPone,FPhalf,FPpi,DEGRAD
@@ -703,7 +703,7 @@ dv7:	ld	b,a		; get precision
 	ld	hl,tmpbuf
 	push	hl
 	ld	e,20
-	call	FMTFPA		; convert to ASCII
+	call	FPAFMT		; convert to ASCII
 	pop	hl
 	pop	bc
 	jr	c,dv8
@@ -4716,7 +4716,7 @@ ol6:	ld	b,a		; get precision
 	ld	hl,tmpbuf
 	push	hl
 	ld	e,20
-	call	FMTFPA		; convert to ASCII
+	call	FPAFMT		; convert to ASCII
 	pop	hl
 	pop	bc
 	jr	c,ol11
