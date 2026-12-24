@@ -7686,3 +7686,49 @@ BUGS:
 - Added floating point compare routine FCMP to the BCDFLT library.
 
 
+19/04/25
+
+- TKB: display task entry point address in the summary section.
+
+
+23/04/25
+
+- ZSM4 fixes:
+  * a spurious R error was generated for DS/DEFS statements that had a
+    Public label as argument.
+  * a spurious M error was generated for ASET/DEFL variable redefinitions
+    if an earlier assignment was of External type.
+  
+
+19/06/25
+
+- The editors are now grouped in a separate directory.
+
+- Added TECO text editor (Z80 translation of TECO-11).
+
+
+22/06/25
+
+- INS fixes: 
+  * do not append an additional CR to the command line specified via the
+    /CMD switch.
+  * set *both* the current and default priority to 50 for remove-on-exit
+    tasks run by non-privileged users.
+
+
+10/10/26
+
+- Added formatted floating point conversion to ASCII (from the 'calc'
+  program) to the BCDFLT library.
+
+
+11/05/26
+
+- ZSM4 CP/M fix: an option specified after a device name was ignored.
+
+
+20/12/26
+
+- ZSM4: allow future two-digit minor version numbers.
+
+
