@@ -6,7 +6,7 @@ Like in RSX-11M, when entering a command name only the first three letters are m
 
 <dl><dd>
 
-Terminates (aborts) execution of the specified task. If no task name is specified, the task started by a RUN command (TT_nn_) is aborted.
+Terminates (aborts) execution of the specified task. If no task name is specified, the task started by a RUN command (TT*nn*) is aborted.
 
 Privileged users can abort any task. Non-privileged users can only abort tasks started from their own terminal.
 
